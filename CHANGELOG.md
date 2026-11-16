@@ -5,6 +5,54 @@
 
 ---
 
+## [Unreleased]
+
+借鉴 [XRDAP-Host](https://github.com/Jiu-xiao/XRDAP-Host)（Apache-2.0）的调研结论落地。
+调研与验收过程见 `docs/reports/调研_XRDAP-Host可借鉴点_2026-11-16.md`、
+`docs/reports/验收_XRDAP借鉴优化_2026-11-16.md`。
+
+### 新增
+
+- **采样健康度归因**（`serialmon.frame_stats().verdict`）：按 `link_error → consumer_slow →
+  link_saturated → ok/idle` 给结论与处方，只用**窗口内**量（累计值会被早期故障永久污染）。
+  独立驾驶舱在健康度条下显示诊断行；插件端环形缓冲告警补「消费端不是链路错」的归因。
+- **像素桶 min/max 抽稀**（`cockpit-ui-core/src/wave.ts` 的 `decimateIndices`）：每桶保 `lo`/`hi`/
+  首个无效值，尖峰不被平均掉；两套 UI 的绘制循环都改为按桶取点（只作用于显示层）。
+- **Δ 频率换算**（`fmtRate`）：`12.50ms（80.0 Hz）`。
+- **周期写法**（`parse_interval_ms`）：`1000`/`250ms`/`1s`/`1.5s`/`500us`；**纯数字仍是毫秒**。
+- **按变量名写**（`debugsession.write_var` + `POST /api/debug/write` 的 `target=var`）：
+  走 gdb `-data-evaluate-expression "(name=value)"`，返回 `before/after/type`，与内存/寄存器写
+  共用同一道 `require_write` + 审计闸门。
+- **globals / statics 浏览**（`variables(scope=globals|statics)`）：`-symbol-info-variables` +
+  递归继承父层 `filename`；`statics` 只留当前源文件。两套 UI 的变量页签加了作用域切换。
+- **一次性表达式求值**：两套调试面板在「监视」页签加了求值入口（回车即算，**不写入监视列表**，
+  不落盘、不占每次暂停刷新）。
+- **`assign_phases` + `repeat.phase_ms`**：首拍延后 phase，用来对齐外部设备的周期；
+  相位落在 `[0, interval)`。
+- **假 gdb 测试替身**（`tests/fake_gdb.py`）：MI 协议级替身 + `fail()/heal()` 故障注入，
+  补出 12 条会话级用例（含「gdb 连不上」「断点失败降级 reset」「`-symbol-info-variables` 不支持」）。
+
+### 修复
+
+- **`frame_stats()` 在无会话时返回残缺骨架**（缺 `verdict` 等键）：前端 `r.error_rate ?? 0`
+  会把缺字段读成 0，于是「根本没在监视」显示成「错 0.0%」的假健康。现在两种状态键集一致，
+  前端按 `active` 显示「无服务端视角」。
+- **`statics` 恒为空**：gdb 的 `-symbol-info-variables` 把文件名放在**父层 `filename`**，
+  旧实现只读符号自身的 `file` → 全为空串 → 按当前文件过滤把整表滤空。假 gdb 的 fixture
+  也一并改成真形状（否则这个 bug 会继续藏）。
+- **`write_var` / `evaluate` 的 `type` 恒为空串**：`-data-evaluate-expression` 不返回类型，
+  改用 `-var-create` + `-var-delete` 单独问（不用 `whatis` 的文本解析，版本无关）。
+- **`_sleep_step` 减片计时会累积超出**：改为按截止时刻重算剩余量（低精度定时器环境下
+  每片超出量原本会被累加），暂停改为顺延截止时刻；新增假时钟单测钉住「不累积」。
+
+### 文档
+
+- `docs/design/设计约束.md` 新增 **C37 探针所有权与调试会话独占**（C37a–C37e）。
+- 调研报告修正四处误判（A3 游标已有、C2 撞拍前提不成立、C3 对位应为假 gdb、
+  变量表达式其实已支持）。
+
+---
+
 ## [V4.0.0] — 2026-11-06（Modbus RTU 主站 · Provider 工具链 · 帧协议补强 · Agent 自学习协议 · 工具门面化 · 流程清单归位）
 
 主仓大版本：内核 `COCKPIT_VERSION` 与 `services.elab.__version__` 升到 `4.0.0`，
