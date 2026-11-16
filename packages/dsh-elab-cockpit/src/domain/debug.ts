@@ -128,6 +128,8 @@ export interface DebugVariablesResponse {
   stop_seq: number
   nodes: DebugVarNode[]
   truncated: boolean
+  /** `nodes` 为空时为什么空（不支持符号枚举 ≠ 没有全局变量）。与共享层 icd.ts 同源。 */
+  notice?: string
 }
 
 export interface DebugBreakpoint {
@@ -399,7 +401,8 @@ export interface DebugApi {
   Promise<DebugStackResponse>
   debugVariables(opts?: {
     frame?: number
-    scope?: 'locals' | 'args' | 'children'
+    /** locals/args 跟随帧；globals/statics 是**文件作用域**（与帧无关）。 */
+    scope?: 'locals' | 'args' | 'children' | 'globals' | 'statics'
     var?: string
     sessionId?: string
     debugSession?: string

@@ -91,6 +91,24 @@ def _hex(v: object) -> str:
         return ""
 
 
+#: 按名写变量时允许的**名字**形状：标识符 / 成员 / 下标 / 指针 / 作用域 / 模板。
+#: ★ 排除引号与反斜杠：它们能逃出 MI 的 "..."，是这条链路上唯一的注入面。
+#: 首字符限定在"表达式开始"允许的符号内（``-`` 开头会被 gdb 当选项）；
+#: 字符类是**白名单**：只收表达式里常见的符号 —— 引号、反斜杠、分号、控制字符
+#: 天然不在其中，所以不存在"忘了禁某个字符"的洞。
+_VAR_NAME_RE = re.compile(r'^[A-Za-z_(*&][\w.\[\]:*<>()&|~^!+*/ -]{0,199}$')
+#: 允许的**值**形状：数字 / 枚举名 / true|false / 十六进制 / 简单强转 ``(uint32_t)5``。
+#: ★ 同样不收引号 —— 字符串变量不在范围内（要写字符串请用 write_memory）。
+_VAR_VALUE_RE = re.compile(r"^[\w.+\-*/()<>&|~^! ]{1,120}$")
+
+
+#: 类型看起来能展开吗（数组 / 指针 / 结构体）——仅用于列表里显示展开箭头，
+#: 真展开仍由 gdb 的 ``-var-list-children`` 说了算。
+def _maybe_children(typ: str) -> bool:
+    t = str(typ or "").strip()
+    return ("[" in t) or ("*" in t) or t.startswith(("struct", "union", "{"))
+
+
 def _mi_expr(expr: str) -> str:
     """去掉表达式里**引号外**的空白。
 
@@ -203,6 +221,8 @@ class DebugSession:
         self._varobjs: dict[str, str] = {}            # exp -> gdb varobj name
         self._varobj_owner: list[str] = []
         self._varobjs_dirty = False                   # ★ 只在非读者线程清理（见 _maybe_clear_varobjs）
+        #: 符号枚举为什么空（空表 vs 不支持，是两种完全不同的结论）
+        self._sym_note = ""
         self._mi_async = True
         self._closed = False
 
@@ -713,6 +733,27 @@ class DebugSession:
             self._require_stopped()
             assert self._gdb is not None
             self._maybe_clear_varobjs()
+            if scope in ("globals", "statics"):
+                # ★ 文件作用域与"当前停在哪一帧"无关：这里**不选帧**，
+                #   既省一次 MI 往返，也避免 locals 的帧语义污染全局变量列表。
+                syms = self._symbol_variables(limit=300)
+                if scope == "statics":
+                    # statics 只留当前停住的那个源文件里的（basename 比较：
+                    # gdb 给全路径，stop 只给相对名，比全名会对不上）
+                    cur = str(((self.stop or {}).get("frame") or {}).get("file") or "")
+                    base = cur.replace(chr(92), "/").rsplit("/", 1)[-1]
+                    if base:
+                        syms = [s for s in syms
+                                if s["file"].replace(chr(92), "/").rsplit("/", 1)[-1] == base]
+                nodes = [{"name": s["name"], "type": s["type"], "value": "",
+                          "hex": "", "addr": "", "file": s["file"],
+                          "has_children": _maybe_children(s["type"])}
+                         for s in syms]
+                return {"ok": True, "frame": int(frame), "scope": scope,
+                        "stop_seq": self.stop_seq, "nodes": nodes,
+                        "truncated": len(syms) >= 300,
+                        # 空表时告诉调用方"为什么空"（不支持 ≠ 没有全局变量）
+                        "notice": (self._sym_note if not nodes else "")}
             self._gdb.command(f"-stack-select-frame {int(frame)}", timeout=5.0)
             if var:
                 return self._var_children(var)
@@ -737,6 +778,84 @@ class DebugSession:
                             node["has_children"] = node["has_children"] or self._has_children(obj)
             return {"ok": True, "frame": int(frame), "scope": scope,
                     "stop_seq": self.stop_seq, "nodes": nodes, "truncated": False}
+
+    def _type_of(self, expr: str) -> str:
+        """问 gdb 这个表达式的**类型**（`-data-evaluate-expression` 不返回 type）。
+
+        ★ 用 ``-var-create`` 而不是 ``whatis``：前者是 MI 结构化输出
+          （``type="uint16_t"``），后者是控制台文本，解析要靠正则猜 ——
+          换个 gdb 版本就碎，正是本仓反复吃过的亏。
+        ★ 建完立刻删：varobj 会一直挂在 gdb 里，长会话下越积越多。
+        ★ 拿不到就返回空串：类型是**附加信息**，不能因为它失败而让写/求值失败。
+        """
+        assert self._gdb is not None
+        obj = ""
+        try:
+            rec = self._gdb.command(f"-var-create - * {_mi_expr(expr)}", timeout=5.0)
+            res = rec.get("results") or {}
+            obj = str(res.get("name") or "")
+            return str(res.get("type") or "")
+        except MiError:
+            return ""
+        finally:
+            if obj:
+                try:
+                    self._gdb.command(f"-var-delete {obj}", timeout=3.0)
+                except MiError:
+                    pass
+
+    def _symbol_variables(self, *, limit: int = 300) -> list[dict]:
+        """列 file-scope 变量（全局 + 各文件的 static）。
+
+        ★ 走 MI 的 ``-symbol-info-variables``：拿到的是结构化记录，
+          不用解析 ``info variables`` 的文本（那个格式随版本漂）。
+        ★ 递归遍历结果而非按固定层级取值：gdb 各版本把 debug/nondebug
+          放在不同深度，只认"同时有 name 与 type"的节点，版本差异被吸收。
+        ★ **文件名在父节点的 ``filename`` 上，不在符号自己身上** —— 这是真机
+          踩出来的：gdb 的输出是
+          ``symbols={debug=[{filename=".../main.c", symbols=[{name,type},...]}]}``，
+          只看 ``node["file"]`` 会让每个符号的 file 都变成空串，于是 ``statics``
+          的"按当前文件过滤"把整张表滤空（全局变量看起来"有"，static 永远"没有"）。
+          所以走下钻时**继承**外层 filename。
+        ★ 失败返回空表而不是抛错：老 gdb 没有这条命令时，变量浏览器
+          应该是"空着"，不该让整个调试面板报错。
+        ★ 但**空着要说清为什么空**（``_sym_note``）：静默空表会被读成
+          "这个工程没有全局变量"，而真实原因是命令不被支持 —— 两种结论
+          的下一步动作完全相反，不能合并成同一个空数组。
+        """
+        assert self._gdb is not None
+        self._sym_note = ""
+        try:
+            rec = self._gdb.command(
+                f"-symbol-info-variables --max-results {int(limit)}", timeout=10.0)
+        except MiError as exc:
+            self._sym_note = (
+                "当前 gdb 不支持符号枚举（-symbol-info-variables 需要 gdb ≥ 8.1）——"
+                f" 原因：{exc}。可以先用「监视」或表达式求值看单个变量")
+            return []
+        out: list[dict] = []
+        seen: set = set()
+
+        def walk(node, fname: str = "") -> None:
+            if isinstance(node, dict):
+                # 当前层的文件：优先本节点的 filename，否则继承外层
+                cur = str(node.get("filename") or fname)
+                name = str(node.get("name") or "")
+                typ = node.get("type")
+                if name and typ is not None:
+                    key = (name, str(typ), cur)
+                    if key not in seen:
+                        seen.add(key)
+                        out.append({"name": name, "type": str(typ), "file": cur})
+                for k, v in node.items():
+                    if k != "filename":
+                        walk(v, cur)
+            elif isinstance(node, list):
+                for v in node:
+                    walk(v, fname)
+
+        walk(rec.get("results"))
+        return out
 
     def _var_create(self, exp: str) -> str:
         assert self._gdb is not None
@@ -1180,6 +1299,9 @@ class DebugSession:
             except MiError as exc:
                 raise DebugError("debug-bad-request", f"表达式求值失败：{exc}")
             out = dd.evaluate(rec)
+            if not out.get("type"):
+                # -data-evaluate-expression 只给 value，type 要单独问
+                out["type"] = self._type_of(expr)
             out.update({"ok": True, "expr": expr, "stop_seq": self.stop_seq})
             return out
 
@@ -1251,6 +1373,57 @@ class DebugSession:
             self.emit("debug/output", {"stream": "log",
                                        "text": f"write {addr} <- 0x{raw}"})
             return {"ok": True, "before": before["bytes"], "after": after["bytes"]}
+
+    def _eval_expr(self, expr: str) -> dict:
+        """求值一个表达式并按 ``dd.evaluate`` 的形状返回（value/type/hex/natural）。"""
+        assert self._gdb is not None
+        try:
+            rec = self._gdb.command(
+                f"-data-evaluate-expression {_mi_expr(expr)}", timeout=8.0)
+        except MiError as exc:
+            raise DebugError("debug-eval-failed", f"求值失败：{expr}", f"{exc}") from exc
+        return dd.evaluate(rec)
+
+    def write_var(self, *, name: str, value: str) -> dict:
+        """按**变量名**写入（调用方必须已完成 allow_write + confirm 闸门）。
+
+        ★ 为什么要有它：``write_memory(addr, hex)`` 只认地址 —— 用户得自己查出
+          变量落在哪，等于把调试器最值钱的便利丢了。
+        ★ 为什么不自研 DWARF：我们有 gdb，符号 / 类型 / 枚举 / 位域它都懂。
+          这里只是把名字交给它求值，地址由它自己解析 —— 重造等于主动放弃这些。
+        ★ 写完**读回并与 before 对比**：不读回就是让用户相信"应该写成功了"。
+        ★ 裸地址仍走 ``write_memory``（没有 ELF / 没有符号时的 escape hatch）。
+        """
+        with self._op_lock:
+            self._require_stopped()
+            assert self._gdb is not None
+            expr = str(name or "").strip()
+            if not _VAR_NAME_RE.match(expr):
+                raise DebugError(
+                    "debug-bad-request", f"变量名不合法：{name!r}",
+                    "写裸地址请用 target=memory（addr 形如 0x20000010）")
+            text = str(value if value is not None else "").strip()
+            if not _VAR_VALUE_RE.match(text):
+                raise DebugError(
+                    "debug-bad-request", f"值不合法：{value!r}",
+                    "只收数字、枚举名、true/false 或 (类型)值；字符串请用 memory")
+            before = self._eval_expr(expr)
+            # 赋值表达式整体加括号：名字可能是 *p / a[1].b，不加括号优先级会跑偏
+            rec = self._gdb.command(
+                f"-data-evaluate-expression {_mi_expr(f'({expr}={text})')}",
+                timeout=5.0)
+            written = dd.evaluate(rec)
+            after = self._eval_expr(expr)
+            self.emit("debug/output", {"stream": "log",
+                                       "text": f"write {expr} <- {text}"})
+            return {"ok": True, "name": expr, "written": text,
+                    "before": before.get("value", ""),
+                    "after": after.get("value", ""),
+                    "type": (after.get("type") or written.get("type")
+                             or self._type_of(expr)),
+                    "natural": after.get("natural", ""),
+                    "hex": after.get("hex", ""),
+                    "stop_seq": self.stop_seq}
 
     def write_register(self, *, name: str, value: str) -> dict:
         with self._op_lock:

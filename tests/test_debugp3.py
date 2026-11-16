@@ -35,14 +35,38 @@ class _FakeGdb:
     def __init__(self):
         self.values = {n: 0x10 + i for i, n in enumerate(self.NAMES)}
         self.fail_on = ""
+        #: write_var 用：表达式 → (值的文本, 类型文本)
+        self.vars = {"motor.kp": ("1.0", "float"), "mode": ("RUN", "enum mode")}
 
     def command(self, cmd: str, timeout: float = 5.0):
+        if cmd.startswith("-symbol-info-variables"):
+            # 结构故意套两层，模拟 gdb 各版本的 debug/nondebug 分组差异；
+            # ★ 文件名必须挂在**父层 filename**（真 gdb 就是这样，符号自己没有 file）
+            return {"results": {"symbols": {"debug": [
+                {"filename": "/p/Core/Src/main.c", "symbols": [
+                    {"name": "g_counter", "type": "uint32_t"},
+                    {"name": "buf", "type": "uint8_t [16]"}]},
+                {"filename": "/p/Core/Src/motor.c", "symbols": [
+                    {"name": "motor", "type": "struct Motor"}]},
+            ], "nondebug": []}}}
         if cmd.startswith("-data-list-register-names"):
             return {"results": {"register-names": self.NAMES}}
         if cmd.startswith("-data-list-register-values"):
             return {"results": {"register-values": [
                 {"number": i, "value": hex(self.values[n])}
                 for i, n in enumerate(self.NAMES)]}}
+        if cmd.startswith("-data-evaluate-expression"):
+            expr = cmd.split(" ", 1)[1].strip()
+            # write_var 只会发两种形状：``name`` 与 ``(name=value)``
+            if expr.startswith("(") and expr.endswith(")") and "=" in expr:
+                name, val = expr[1:-1].split("=", 1)
+                ty = self.vars.get(name, ("", "int"))[1]
+                self.vars[name] = (val, ty)
+                return {"results": {"value": val, "type": ty}}
+            if expr in self.vars:
+                v, ty = self.vars[expr]
+                return {"results": {"value": v, "type": ty}}
+            raise MiError(f"No symbol {expr!r}")
         if "set $" in cmd:
             name = cmd.split("set $", 1)[1].split(" ", 1)[0]
             if name == self.fail_on:
@@ -428,6 +452,96 @@ class DebugManagerTest(unittest.TestCase):
         snap = self.mgr.snapshot()
         self.assertEqual(snap["session"]["project"], "p1")   # 旧前端字段仍在
         self.assertEqual(len(snap["sessions"]), 1)
+
+
+class WriteVarTest(unittest.TestCase):
+    """按变量名写入（B1）：地址交给 gdb 解析，写完必须读回自证。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / "main.c").write_text("int main(){}" + chr(10), encoding="utf-8")
+        self.sess = _StoppedSession(str(self.root))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_write_by_name_reads_back_before_and_after(self):
+        out = self.sess.write_var(name="motor.kp", value="1.5")
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["before"], "1.0")
+        self.assertEqual(out["after"], "1.5")          # 读回 = 真的生效了
+        self.assertEqual(out["type"], "float")
+        self.assertEqual(self.sess._gdb.vars["motor.kp"][0], "1.5")
+
+    def test_expression_shapes_are_accepted(self):
+        # 成员 / 数组下标 / 指针 / 作用域：地址由 gdb 解析，这里只保证不被误拒
+        for name in ("motor.kp", "motor[1].pid->out", "*ptr", "tick::count"):
+            self.sess._gdb.vars[name] = ("0", "int")
+            out = self.sess.write_var(name=name, value="7")
+            self.assertEqual(out["after"], "7", name)
+
+    def test_injection_shapes_rejected_before_touching_gdb(self):
+        # 引号/分号/换行/选项前缀在进 gdb 之前就被挡掉
+        bad = ['a"b', "a;rm", "a" + chr(10) + "b", "-x", ""]
+        for name in bad:
+            with self.assertRaises(DebugError) as ctx:
+                self.sess.write_var(name=name, value="1")
+            self.assertEqual(ctx.exception.code, "debug-bad-request", name)
+
+    def test_string_value_rejected(self):
+        with self.assertRaises(DebugError) as ctx:
+            self.sess.write_var(name="motor.kp", value='"abc"')
+        self.assertEqual(ctx.exception.code, "debug-bad-request")
+
+    def test_unknown_symbol_is_a_clean_error(self):
+        with self.assertRaises(DebugError) as ctx:
+            self.sess.write_var(name="no_such_var", value="1")
+        self.assertEqual(ctx.exception.code, "debug-eval-failed")
+
+
+class GlobalsTest(unittest.TestCase):
+    """globals / statics 浏览（B2）：不给"只能看 locals"的死角。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / "main.c").write_text("int main(){}" + chr(10), encoding="utf-8")
+        self.sess = _StoppedSession(str(self.root))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_globals_listed_with_expand_hint(self):
+        out = self.sess.variables(scope="globals")
+        self.assertEqual(out["scope"], "globals")
+        by = {n["name"]: n for n in out["nodes"]}
+        self.assertIn("g_counter", by)
+        self.assertIn("motor", by)
+        # 结构体/数组给展开箭头；标量不给（箭头是"可以展开"的提示）
+        self.assertTrue(by["buf"]["has_children"])
+        self.assertTrue(by["motor"]["has_children"])
+        self.assertFalse(by["g_counter"]["has_children"])
+
+    def test_statics_limited_to_current_file(self):
+        out = self.sess.variables(scope="statics")
+        names = [n["name"] for n in out["nodes"]]
+        # 会话停在 main.c：只剩 main.c 里的（motor.c 的被过滤掉）
+        self.assertIn("g_counter", names)
+        self.assertNotIn("motor", names)
+
+    def test_old_gdb_without_symbol_info_is_empty_not_fatal(self):
+        real = self.sess._gdb.command
+
+        def fake(cmd, timeout=5.0):
+            if cmd.startswith("-symbol-info-variables"):
+                raise MiError("Undefined MI command")
+            return real(cmd, timeout=timeout)
+
+        self.sess._gdb.command = fake
+        out = self.sess.variables(scope="globals")
+        # 老 gdb 没有这条命令 → 空表而不是抛错（面板不能整页红）
+        self.assertEqual(out["nodes"], [])
 
 
 if __name__ == "__main__":

@@ -22,6 +22,7 @@ import type {
   DebugControlResponse,
   DebugDisasmLine,
   DebugDisasmResponse,
+  DebugEvaluateResponse,
   DebugMemoryResponse,
   DebugPeripheralsResponse,
   DebugRegGroup,
@@ -369,6 +370,21 @@ function DebugSessionPane({
   const [bpLoc, setBpLoc] = useState("");
   const [watch, setWatch] = useState<DebugWatchItem[]>([]);
   const [watchExpr, setWatchExpr] = useState("");
+  /**
+   * 一次性表达式求值（算完即弃，不进监视列表）。
+   * ★ 与「监视」的区别是**副作用**：监视会持久化并在每次暂停刷新，
+   *   求值只回答"此刻这个表达式是什么"，适合 `*p`、`a.b[1].c`、`sizeof(x)`
+   *   这类看一眼就够的东西。
+   */
+  const [evalExpr, setEvalExpr] = useState("");
+  const [evalRes, setEvalRes] = useState<DebugEvaluateResponse | null>(null);
+  const [evalErr, setEvalErr] = useState("");
+  /**
+   * 变量作用域：locals 跟随当前帧；globals/statics 是**文件作用域**，
+   * 与停在哪个帧无关（所以切到它们时 frame 下拉不起作用，这是对的）。
+   */
+  const [varScope, setVarScope] = useState<"locals" | "globals" | "statics">("locals");
+  const [varNotice, setVarNotice] = useState("");
   const [memAddr, setMemAddr] = useState("0x20000000");
   const [memCount, setMemCount] = useState(64);
   const [mem, setMem] = useState<DebugMemoryResponse | null>(null);
@@ -453,16 +469,18 @@ function DebugSessionPane({
     }
   }, [sid, srcStart]);
 
-  const loadVars = useCallback(async (idx = frame) => {
+  const loadVars = useCallback(async (idx = frame, scope: "locals" | "globals" | "statics" = varScope) => {
     try {
-      const r = await api.debugVariables({ frame: idx, scope: "locals", debugSession: sid });
+      const r = await api.debugVariables({ frame: idx, scope, debugSession: sid });
       setVars(r.nodes);
+      setVarNotice(r.notice ?? "");
       setExpanded({});
     } catch (e) {
       setVars([]);
+      setVarNotice("");
       onError(msg(e));
     }
-  }, [frame, sid, onError]);
+  }, [frame, sid, varScope, onError]);
 
   const loadMemory = useCallback(async (addr = memAddr, count = memCount) => {
     try {
@@ -724,6 +742,19 @@ function DebugSessionPane({
     }
   };
 
+  const runEval = async () => {
+    const expr = evalExpr.trim();
+    if (!expr) return;
+    setEvalErr("");
+    try {
+      const r = await api.debugEvaluate({ expr, debugSession: sid });
+      setEvalRes(r);
+    } catch (e) {
+      setEvalRes(null);
+      setEvalErr(msg(e));
+    }
+  };
+
   const addWatch = async () => {
     if (!watchExpr.trim()) return;
     try {
@@ -969,7 +1000,27 @@ function DebugSessionPane({
 
           {currentTab === "vars" ? (
             <div className={s.list}>
-              <div className={s.rowHead}>局部变量 · frame #{frame}</div>
+              <div className={s.rowHead}>
+                <select
+                  className={s.select}
+                  value={varScope}
+                  onChange={(e) => {
+                    const v = e.currentTarget.value as "locals" | "globals" | "statics";
+                    setVarScope(v);
+                    void loadVars(frame, v);
+                  }}
+                  aria-label="变量作用域"
+                >
+                  <option value="locals">局部变量</option>
+                  <option value="globals">全局变量</option>
+                  <option value="statics">本文件 static</option>
+                </select>
+                <span className={s.dimText}>
+                  {varScope === "locals"
+                    ? `frame #${frame}`
+                    : "文件作用域（与帧无关）"}
+                </span>
+              </div>
               {vars.map((node) => (
                 <div key={node.name}>
                   <button
@@ -990,7 +1041,11 @@ function DebugSessionPane({
                   ))}
                 </div>
               ))}
-              {vars.length === 0 ? <div className={s.hint}>无变量或尚未停止</div> : null}
+              {vars.length === 0 ? (
+                <div className={s.hint}>
+                  {varNotice || "无变量或尚未停止"}
+                </div>
+              ) : null}
             </div>
           ) : null}
 
@@ -1115,6 +1170,34 @@ function DebugSessionPane({
 
           {currentTab === "watch" ? (
             <div className={s.list}>
+              {/* 一次性求值：算完即弃，不进监视列表（不落盘、不占刷新） */}
+              <div className={s.rowHead}>
+                <Input
+                  mono
+                  placeholder="表达式求值：*p、a.b[1].c、(uint32_t*)p、sizeof(buf)"
+                  value={evalExpr}
+                  onChange={(e) => setEvalExpr(e.currentTarget.value)}
+                  onKeyDown={(e) => { if (e.key === "Enter") void runEval(); }}
+                />
+                <Button size="sm" onClick={() => void runEval()}>求值</Button>
+              </div>
+              {evalErr ? (
+                <div className={s.hint}>✗ {evalErr}</div>
+              ) : evalRes ? (
+                <div className={s.row}>
+                  <span className={s.mono}>{evalRes.expr}</span>
+                  <span className={s.dimText}>{evalRes.type || "?"}</span>
+                  <span className={s.value}>{evalRes.value}</span>
+                  {evalRes.hex && evalRes.hex !== evalRes.value
+                    ? <span className={s.dimText}>{evalRes.hex}</span> : null}
+                  <span className={s.spacer} />
+                  <span className={s.dimText}>仅求值，未加入监视</span>
+                </div>
+              ) : (
+                <div className={s.hint}>
+                  回车即算，**不会**写进监视列表；支持 <code>*p</code>、<code>a.b[1].c</code>、<code>(uint32_t*)p</code>、<code>sizeof(x)</code>
+                </div>
+              )}
               <div className={s.rowHead}>
                 <Input
                   mono

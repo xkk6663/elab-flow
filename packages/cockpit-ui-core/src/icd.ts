@@ -1504,6 +1504,13 @@ export interface DebugVariablesResponse {
   stop_seq: number;
   nodes: DebugVarNode[];
   truncated: boolean;
+  /**
+   * `nodes` 为空时**为什么空**（如「当前 gdb 不支持符号枚举」）。
+   *
+   * ★ 不能省略：`nodes: []` 同时代表「这个工程没有全局变量」和「这条命令
+   *   不支持」，两者的下一步动作完全相反 —— 面板必须把原因显示出来。
+   */
+  notice?: string;
 }
 
 export interface DebugBreakpoint {

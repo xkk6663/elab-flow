@@ -18,6 +18,7 @@ import type {
   DebugAuditRecord,
   DebugBreakpoint,
   DebugDisasmResponse,
+  DebugEvaluateResponse,
   DebugMemoryResponse,
   DebugPeripheralsResponse,
   DebugRegGroup,
@@ -162,7 +163,9 @@ function DebugPane(props: DebugPaneProps): React.ReactElement | null {
 
   const [frames, setFrames] = useState<DebugStackFrame[]>([])
   const [frameIdx, setFrameIdx] = useState(0)
-  const [varsMode, setVarsMode] = useState<'locals' | 'args'>('locals')
+  const [varsMode, setVarsMode] = useState<'locals' | 'args' | 'globals' | 'statics'>('locals')
+  /** 变量列表为空时的原因（"不支持符号枚举" ≠ "没有全局变量"）。 */
+  const [varsNotice, setVarsNotice] = useState('')
   const [vars, setVars] = useState<DebugVarNode[]>([])
   const [children, setChildren] = useState<Record<string, DebugVarNode[]>>({})
   const [regs, setRegs] = useState<DebugRegGroup[]>([])
@@ -185,6 +188,14 @@ function DebugPane(props: DebugPaneProps): React.ReactElement | null {
   const [watches, setWatches] = useState<DebugWatchItem[]>([])
   const [watchExpr, setWatchExpr] = useState('')
   const [watchRev, setWatchRev] = useState(0)
+  /**
+   * 一次性求值：算完即弃，不进监视列表。
+   * ★ 监视是"长期盯着的量"，求值是"此刻看一眼" —— 两者不该共用一个入口，
+   *   否则为了看一眼 `*p` 就要留下一个永久的监视项。
+   */
+  const [evalExpr, setEvalExpr] = useState('')
+  const [evalRes, setEvalRes] = useState<DebugEvaluateResponse | null>(null)
+  const [evalErr, setEvalErr] = useState('')
   const [memAddr, setMemAddr] = useState('0x20000000')
   const [memCount, setMemCount] = useState('64')
   const [mem, setMem] = useState<DebugMemoryResponse | null>(null)
@@ -262,6 +273,7 @@ function DebugPane(props: DebugPaneProps): React.ReactElement | null {
       ])
       setFrames(st.frames)
       setVars(vs.nodes)
+      setVarsNotice(vs.notice ?? '')
       setRegs(rg.groups)
       setBps(bp.breakpoints)
       setAllowWrite(bp.allow_write === true)
@@ -309,6 +321,18 @@ function DebugPane(props: DebugPaneProps): React.ReactElement | null {
     if (snap?.state !== 'stopped') return
     void refreshExtra()
   }, [tab, snap?.stop?.seq]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const runEval = useCallback(async (): Promise<void> => {
+    const expr = evalExpr.trim()
+    if (expr === '') return
+    setEvalErr('')
+    try {
+      setEvalRes(await dbg.debugEvaluate({ expr, sessionId }))
+    } catch (e) {
+      setEvalRes(null)
+      setEvalErr(e instanceof Error ? e.message : String(e))
+    }
+  }, [evalExpr, sessionId])
 
   const addWatch = useCallback(async (): Promise<void> => {
     const expr = watchExpr.trim()
@@ -514,7 +538,7 @@ function DebugPane(props: DebugPaneProps): React.ReactElement | null {
     const s = snap
     if (s === null || s.state !== 'stopped') return
     void dbg.debugVariables({ frame: idx, scope: varsMode, sessionId })
-      .then((r) => { setVars(r.nodes); setChildren({}) })
+      .then((r) => { setVars(r.nodes); setVarsNotice(r.notice ?? ''); setChildren({}) })
       .catch(() => { /* 帧切失败：保留旧列表 */ })
   }, [snap, varsMode, sessionId])
 
@@ -522,7 +546,7 @@ function DebugPane(props: DebugPaneProps): React.ReactElement | null {
   useEffect(() => {
     if (snap?.state !== 'stopped') return
     void dbg.debugVariables({ frame: frameIdx, scope: varsMode, sessionId })
-      .then((r) => { setVars(r.nodes); setChildren({}) })
+      .then((r) => { setVars(r.nodes); setVarsNotice(r.notice ?? ''); setChildren({}) })
       .catch(() => { /* ignore */ })
   }, [varsMode]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -968,9 +992,17 @@ function DebugPane(props: DebugPaneProps): React.ReactElement | null {
             <div style={{ display: 'flex', gap: '4px', padding: '4px 6px' }}>
               <button type="button" onClick={() => setVarsMode('locals')} style={{ ...BTN, color: varsMode === 'locals' ? 'var(--elab-accent)' : 'var(--elab-fg-muted)' }}>局部</button>
               <button type="button" onClick={() => setVarsMode('args')} style={{ ...BTN, color: varsMode === 'args' ? 'var(--elab-accent)' : 'var(--elab-fg-muted)' }}>参数</button>
-              <span style={{ marginLeft: 'auto', color: 'var(--elab-fg-muted)', ...MONO }}>{`帧 #${frameIdx}`}</span>
+              <button type="button" onClick={() => setVarsMode('globals')} style={{ ...BTN, color: varsMode === 'globals' ? 'var(--elab-accent)' : 'var(--elab-fg-muted)' }}>全局</button>
+              <button type="button" onClick={() => setVarsMode('statics')} style={{ ...BTN, color: varsMode === 'statics' ? 'var(--elab-accent)' : 'var(--elab-fg-muted)' }}>本文件 static</button>
+              <span style={{ marginLeft: 'auto', color: 'var(--elab-fg-muted)', ...MONO }}>
+                {varsMode === 'locals' || varsMode === 'args' ? `帧 #${frameIdx}` : '文件作用域'}
+              </span>
             </div>
-            {vars.length === 0 && <div style={{ padding: '8px', color: 'var(--elab-fg-muted)', ...MONO }}>（无变量；可能未带 -g 或已优化）</div>}
+            {vars.length === 0 && (
+              <div style={{ padding: '8px', color: 'var(--elab-fg-muted)', ...MONO }}>
+                {varsNotice !== '' ? varsNotice : '（无变量；可能未带 -g 或已优化）'}
+              </div>
+            )}
             {vars.map((v) => (
               <VarRow key={v.name} node={v} path={v.name} depth={0} open={children} onToggle={expandVar} />
             ))}
@@ -1115,6 +1147,33 @@ function DebugPane(props: DebugPaneProps): React.ReactElement | null {
 
         {tab === 'watch' && snap !== null && (
           <div>
+            {/* 一次性求值：算完即弃（不落盘、不进监视列表、不占每次暂停刷新） */}
+            <div style={{ display: 'flex', gap: '4px', padding: '4px 6px' }}>
+              <input
+                value={evalExpr}
+                onChange={(e: React.ChangeEvent<HTMLInputElement>) => setEvalExpr(e.currentTarget.value)}
+                onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => { if (e.key === 'Enter') void runEval() }}
+                placeholder="求值：*p、a.b[1].c、(uint32_t*)p、sizeof(buf)"
+                style={INPUT}
+              />
+              <button type="button" onClick={() => void runEval()} style={{ ...BTN, color: 'var(--elab-accent)' }}>求值</button>
+            </div>
+            {evalErr !== '' ? (
+              <div style={{ padding: '2px 8px', color: 'var(--elab-status-fail)', ...MONO }}>{evalErr}</div>
+            ) : evalRes !== null ? (
+              <div style={ROW}>
+                <span style={{ ...MONO, color: 'var(--elab-fg-secondary)' }}>{evalRes.expr}</span>
+                <span style={{ marginLeft: '6px', ...MONO, color: 'var(--elab-fg-muted)' }}>{evalRes.type || '?'}</span>
+                <span style={{ marginLeft: 'auto', ...MONO, color: 'var(--elab-fg-primary)' }}>{evalRes.value}</span>
+                {evalRes.hex !== '' && evalRes.hex !== evalRes.value && (
+                  <span style={{ marginLeft: '6px', ...MONO, color: 'var(--elab-fg-muted)' }}>{evalRes.hex}</span>
+                )}
+              </div>
+            ) : (
+              <div style={{ padding: '2px 8px', color: 'var(--elab-fg-muted)', fontSize: 'var(--elab-fs-xs)' }}>
+                回车即算，不写入监视列表
+              </div>
+            )}
             <div style={{ display: 'flex', gap: '4px', padding: '4px 6px' }}>
               <input
                 value={watchExpr}

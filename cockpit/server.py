@@ -2406,6 +2406,21 @@ class CockpitHandler(BaseHTTPRequestHandler):
                                             "name": body.get("name") or "",
                                             "value": body.get("value") or ""})
                     return self._json(out)
+                if target == "var":
+                    # 按变量名写：名字交给 gdb 解析地址与类型（不自研 DWARF）。
+                    # 闸门与 memory/register 完全一致 —— 写就是写，不因为"更好用"
+                    # 而降级校验。返回 before/after 让调用方能自证生效。
+                    out = sess.write_var(
+                        name=str(body.get("name") or ""),
+                        value=str(body.get("value") or ""))
+                    _debug_audit(self.cfg, {"action": "write", "target": "var",
+                                            "session": sess.session_id,
+                                            "project": sess.plan.name,
+                                            "actor": sess.owner,
+                                            "name": body.get("name") or "",
+                                            "value": body.get("value") or "",
+                                            "after": out.get("after", "")})
+                    return self._json(out)
                 raise ElabError(f"未知写目标：{target!r}")
             if u.path == "/api/runs/prune":
                 # 盘点 #11：历史 run 清理入口（CLI `elab runs prune` 同一份实现）。
