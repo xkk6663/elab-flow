@@ -89,6 +89,69 @@ MAX_DEC_PENDING = 64 << 10
 RATE_WINDOW_S = 1.0
 RATE_MAX_EVENTS = 2048
 
+#: 采样 verdict 的阈值：窗口内错误率达到它、且错误条数够多，才判"链路错误"。
+#: 阈值偏保守是故意的 —— 偶发一两条坏字节不值得报警，狼来了就没人看了。
+VERDICT_ERR_RATIO = 0.02
+VERDICT_ERR_MIN = 3
+#: 接收速率达到理论吞吐（8N1：波特率 / 10）的这个比例 → 判"链路饱和"。
+VERDICT_SATURATION = 0.85
+
+
+def _sample_verdict(*, frames: int, err_win: int, err_kinds: dict,
+                    cover_win: int, rate_bps: float, baud, window_s: float) -> dict:
+    """由**窗口内**计数器判定采样健康度，并给出可执行的处方。
+
+    ★ 为什么必须归因：同样表现为"波形缺数据"，处方完全不同 ——
+      链路错误 → 查共地、线材、波特率、校验参数；
+      帧环挤出 → 消费端跟不上，缩短查询窗口或提高轮询频率；
+      链路饱和 → 目标发太快，固件降采样或提高波特率。
+      只抛数字等于让用户自己当侦探。
+    ★ 只用窗口量：会话累计错误率一旦被早期故障污染就永远报警，
+      那是噪声，不是诊断。
+    ★ 面板侧还有一类"漏拉"（前端 gapDecoded），后端看不见，
+      由前端在 verdict 之上自行叠加提示。
+    """
+    kinds = {k: int(v) for k, v in (err_kinds or {}).items() if v}
+    try:
+        baud_i = int(baud or 0)
+    except (TypeError, ValueError):
+        baud_i = 0
+    base = {"window_s": round(float(window_s), 2)}
+
+    if frames <= 0 and err_win <= 0:
+        return {"kind": "idle", "advice": "", "detail": {**base, "frames": 0}}
+
+    # 1) 链路错误：字节流本身不可靠，后面的所有指标都不可信，先修这个
+    if err_win >= VERDICT_ERR_MIN and err_win > frames * VERDICT_ERR_RATIO:
+        top = sorted(kinds.items(), key=lambda kv: -kv[1])[:2]
+        top_txt = "、".join(f"{k} {v}" for k, v in top if v)
+        return {"kind": "link_error",
+                "advice": (f"链路错误偏多（{top_txt}）：先确认共地、杜邦线长度，"
+                           f"以及波特率与固件一致；有校验再核对校验参数"),
+                "detail": {**base, "errors": err_win, "frames": frames,
+                           "kinds": kinds}}
+
+    # 2) 帧环挤出：链路是好的，消费端读得太慢
+    if cover_win > 0:
+        return {"kind": "consumer_slow",
+                "advice": (f"帧环挤出 {cover_win} 帧：消费端跟不上 —— 缩短查询窗口、"
+                           f"提高轮询频率，或让固件降低发送频率"),
+                "detail": {**base, "covered": cover_win, "frames": frames}}
+
+    # 3) 链路饱和：收得到、也没错，但已经贴着波特率上限跑
+    if baud_i > 0 and rate_bps and rate_bps > 0:
+        approx = baud_i / 10.0          # 8N1：每字节 10 bit
+        ratio = float(rate_bps) / approx if approx > 0 else 0.0
+        if ratio >= VERDICT_SATURATION:
+            return {"kind": "link_saturated",
+                    "advice": (f"接收已占波特率的 {ratio * 100:.0f}%：目标发得太快 —— "
+                               f"固件侧降采样，或提高波特率"),
+                    "detail": {**base, "rate_bps": rate_bps, "baud": baud_i,
+                               "ratio": round(ratio, 3)}}
+
+    return {"kind": "ok", "advice": "", "detail": {**base, "frames": frames}}
+
+
 #: 重连默认值（附录 B）：开、200ms → 5s 封顶、无限次。
 RECONNECT_DEFAULT = {"enabled": True, "min_ms": 200, "max_ms": 5000,
                      "max_attempts": 0}
@@ -222,6 +285,10 @@ class _Session:
         self.tx_bytes_total = 0
         self.rate_events: deque[tuple[int, str, int]] = deque(maxlen=RATE_MAX_EVENTS)
         self.frame_events: deque[int] = deque(maxlen=RATE_MAX_EVENTS)
+        #: verdict 的证据：窗口内的错误（t_us, 原因, 条数）与帧环挤出时刻。
+        #: 与 frame_events 同款"有界 + 服务端算、前端只渲染"。
+        self.err_events: deque[tuple[int, str, int]] = deque(maxlen=RATE_MAX_EVENTS)
+        self.cover_events: deque[int] = deque(maxlen=RATE_MAX_EVENTS)
         self.thread = None              # 由 _start_reader 创建（suspend/resume 可重启）
         self.wlock = threading.Lock()   # write() 与读线程收尾（close io）互斥
         #: RX 观察者（Modbus 事务引擎等挂在会话上的**读者**）。
@@ -596,6 +663,7 @@ class _Session:
         for key, n in (res.get("reasons") or {}).items():
             if n:
                 self.dec_reasons[key] = self.dec_reasons.get(key, 0) + int(n)
+                self.err_events.append((t_us, key, int(n)))
         self.dec_ck_fail = self.dec_reasons.get("checksum", 0)
         self.dec_unknown_id = self.dec_reasons.get("unknown_id", 0)
         if res.get("fields"):
@@ -621,6 +689,7 @@ class _Session:
             self.dec_total += 1
             if len(self.dec_frames) == self.dec_frames.maxlen:
                 self.dec_covered += 1
+                self.cover_events.append(t_us)
             self.dec_frames.append({"seq": self.dec_seq, "t": hms,
                                     "t_us": t_us, "values": list(vals)})
             self.frame_events.append(t_us)
@@ -681,6 +750,8 @@ class _Session:
             self.dec_unknown_id = 0
             self.variant_totals.clear()
             self.variant_events.clear()
+            self.err_events.clear()
+            self.cover_events.clear()
             self.decoder = dec
             self.frame_profile = dict(profile) if is_profile else None
             self.decoder_by = actor if dec else ""
@@ -1010,6 +1081,14 @@ class _Session:
                     variants[label] = variants.get(label, 0) + 1
             total = self.dec_total
             bad = sum(self.dec_reasons.values())
+            # verdict 只用**窗口内**的量（累计值被早期故障污染后会永远报警）
+            err_kinds_win: dict = {}
+            for et, key, n in self.err_events:
+                if et >= cutoff:
+                    err_kinds_win[key] = err_kinds_win.get(key, 0) + int(n)
+            err_win = sum(err_kinds_win.values())
+            cover_win = sum(1 for et in self.cover_events if et >= cutoff)
+            rate_bps = self._compute_stats(now_us)["rx_bps"]
             return {
                 "window_s": window_s,
                 "decoder": self.decoder,
@@ -1032,7 +1111,14 @@ class _Session:
                 "idle_gap_ms": self._idle_gap_ms(),
                 "buffer": {"frames": round(len(self.dec_frames) / MAX_DEC_FRAMES, 3)},
                 "covered_frames": self.dec_covered,
-                "rate_bps": self._compute_stats(now_us)["rx_bps"],
+                "rate_bps": rate_bps,
+                # 归因 + 处方（xrdap 的 Stats::lag 同款思路）：前端直接显示，
+                # 不需要用户自己看四个计数器做侦探。后端看不到"面板漏拉"，
+                # 那一类由前端在自己的 gap 上叠加。
+                "verdict": _sample_verdict(
+                    frames=frames, err_win=err_win, err_kinds=err_kinds_win,
+                    cover_win=cover_win, rate_bps=rate_bps,
+                    baud=self.baud, window_s=window_s),
             }
 
     # ── 对外操作 ────────────────────────────────────────────────
@@ -1520,11 +1606,43 @@ def capture_start(cfg: Config, *, project: str = "",
 
 
 def frame_stats(window_s: float = 10.0) -> dict:
-    """帧级健康度（P3.1）。没有会话时返回空表而不是报错（面板要能常态渲染）。"""
+    """帧级健康度（P3.1）。没有会话时返回空表而不是报错（面板要能常态渲染）。
+
+    ★ 两种状态必须返回**同一套键**：残缺骨架会让消费者把"没有会话"误读成
+    "零错误、零帧率"的假健康（前端 ``r.error_rate ?? 0`` 正好会把缺失当 0）。
+    """
     s = _SESS
     if s is None:
-        return {"active": False, "window_s": window_s, "frames": 0, "fps": 0.0,
-                "decoder": "", "reasons": {}, "variants": {}}
+        try:
+            win = float(10.0 if window_s is None else window_s)
+        except (TypeError, ValueError):
+            win = 10.0
+        win = max(1.0, min(60.0, win))
+        return {
+            "active": False,
+            "window_s": win,
+            "decoder": "",
+            "profile": "",
+            "frames": 0,
+            "fps": 0.0,
+            "interval_ms": {"mean": 0.0, "p95": 0.0, "max": 0.0, "min": 0.0},
+            "variants": {},
+            "variant_totals": {},
+            "reasons": {},
+            "checksum_fail": 0,
+            "unknown_id": 0,
+            "error_rate": 0.0,
+            "frames_total": 0,
+            "skipped_total": 0,
+            "pending_bytes": 0,
+            "idle_gap_ms": 0.0,
+            "buffer": {"frames": 0.0},
+            "covered_frames": 0,
+            "rate_bps": 0.0,
+            "verdict": _sample_verdict(
+                frames=0, err_win=0, err_kinds={}, cover_win=0,
+                rate_bps=0.0, baud=None, window_s=win),
+        }
     out = s.frame_stats(window_s)
     out["active"] = s.state in ("live", "reconnecting", "suspended")
     return out

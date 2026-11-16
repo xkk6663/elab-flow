@@ -480,6 +480,19 @@
   color: var(--elab-warn, #d98b00);
 }
 
+/* 采样诊断（verdict）：只在有处方时出现 —— 光有数字，用户还得自己当侦探 */
+.waveAdvice {
+  display: block;
+  margin-top: var(--elab-space-2);
+  padding: 4px 8px;
+  font-size: var(--elab-fs-xs);
+  line-height: 1.45;
+  color: var(--elab-fg-secondary);
+  background: rgba(217, 139, 0, 0.08);
+  border-left: 2px solid var(--elab-warn, #d98b00);
+  border-radius: 0 var(--elab-radius-sm) var(--elab-radius-sm) 0;
+}
+
 /* ── WaveChart V2 工具栏按钮 ── */
 .waveToolBtn {
   padding: 2px 8px;

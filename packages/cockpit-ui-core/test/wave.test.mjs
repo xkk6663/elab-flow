@@ -3,7 +3,9 @@ import assert from 'node:assert/strict'
 
 import {
   autoRange,
+  decimateIndices,
   fmtDuration,
+  fmtRate,
   fmtValue,
   measure,
   nearestFrameIndex,
@@ -83,4 +85,70 @@ test('snapshotJson：稳定结构（视口 + 游标 + 通道）', () => {
   assert.equal(s.cursors.a.i, 3)
   assert.equal(s.cursors.b, null)
   assert.equal(s.channels[0].label, 'rpm')
+})
+
+test('fmtRate：Δt 换算频率，自动选单位；零/无值给空串', () => {
+  assert.equal(fmtRate(1_000), '1 kHz')
+  assert.equal(fmtRate(500), '2 kHz')
+  assert.equal(fmtRate(20), '50 kHz')
+  assert.equal(fmtRate(10_000_000), '0.1 Hz')
+  assert.equal(fmtRate(1_000_000), '1 Hz')
+  // 负的 Δt（游标顺序反过来）按绝对值算，频率没有方向
+  assert.equal(fmtRate(-1_000), '1 kHz')
+  assert.equal(fmtRate(0), '')
+  assert.equal(fmtRate(null), '')
+})
+
+test('decimateIndices：点数少于桶数×2 时原样返回', () => {
+  assert.deepEqual(decimateIndices([], 10), [])
+  assert.deepEqual(decimateIndices([1], 10), [0])
+  const small = [3, 1, 2]
+  assert.deepEqual(decimateIndices(small, 10), [0, 1, 2])
+  // 边界：n = 2*buckets 也算"不多"，不抽
+  const edge = new Array(20).fill(0).map((_, i) => i)
+  assert.equal(decimateIndices(edge, 10).length, 20)
+})
+
+test('decimateIndices：每桶保 min+max，尖峰不被平均掉', () => {
+  // 10000 点里只有第 5001 点是 100，其余 0 —— 100 必须活下来
+  const values = new Array(10_000).fill(0)
+  values[5_000] = 100
+  const idx = decimateIndices(values, 100)
+  assert.ok(idx.length <= 202, `抽稀后点数应 ≤ 2×桶数，实际 ${idx.length}`)
+  assert.ok(idx.includes(5_000), '尖峰点必须保留')
+  // 下标严格递增（保证 x 单调，不会画锯齿）
+  for (let i = 1; i < idx.length; i++) assert.ok(idx[i] > idx[i - 1])
+  // 末点必留
+  assert.equal(idx[idx.length - 1], 9_999)
+})
+
+test('decimateIndices：谷值也保留（min 与 max 同等重要）', () => {
+  const values = new Array(4_000).fill(5)
+  values[1_234] = -50
+  const idx = decimateIndices(values, 50)
+  assert.ok(idx.includes(1_234), '负向毛刺不能被抽掉')
+})
+
+test('decimateIndices：无效值是断线信号，每桶保留首个', () => {
+  // 前 200 帧有效、中间 200 帧 NaN、后面 200 帧有效
+  const values = [
+    ...new Array(200).fill(1),
+    ...new Array(200).fill(NaN),
+    ...new Array(200).fill(2),
+  ]
+  const idx = decimateIndices(values, 20)
+  const pickedNaN = idx.filter((i) => !Number.isFinite(values[i]))
+  assert.ok(pickedNaN.length >= 1, '断线处必须留下至少一个无效点')
+  // NaN 段起点被选中（断点位置准确）
+  assert.ok(idx.includes(200), 'NaN 段起点应保留')
+})
+
+test('decimateIndices：桶数非法取值被夹到 ≥1（最少留首尾，不崩溃）', () => {
+  const values = [1, 2, 3, 4, 5]
+  for (const buckets of [0, -3]) {
+    const idx = decimateIndices(values, buckets)
+    assert.equal(idx[0], 0)
+    assert.equal(idx[idx.length - 1], 4)
+    for (let i = 1; i < idx.length; i++) assert.ok(idx[i] > idx[i - 1])
+  }
 })

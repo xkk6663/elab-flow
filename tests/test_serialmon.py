@@ -627,6 +627,7 @@ class FrameStats(ProfileBase):
         self.assertIn("frames", st["buffer"])
         self.assertGreaterEqual(st["interval_ms"]["mean"], 0.0)
         self.assertGreaterEqual(st["rate_bps"], 0.0)
+        self.assertEqual(st["verdict"]["kind"], "ok")   # 好帧场景不该报故障
 
     def test_checksum_failures_are_classified(self):
         self.assertTrue(self.open()["ok"])
@@ -643,6 +644,8 @@ class FrameStats(ProfileBase):
         self.assertEqual(st["checksum_fail"], 1)
         self.assertEqual(st["frames_total"], 1)
         self.assertGreater(st["error_rate"], 0.0)        # 1 坏 / (1 好 + 1 坏)
+        # 单条错不触发 link_error（阈值 3 条 + 2%）：偶发坏字节不该狼来了
+        self.assertEqual(st["verdict"]["kind"], "ok")
 
     def test_variants_are_counted_per_label(self):
         self.assertTrue(self.open()["ok"])
@@ -874,6 +877,97 @@ class IdleGapSession(Base):
         self.io.rx.append(self._pair(7.0, 8.0))
         self.wait_for(lambda: sm.tail_decoded(0)["next_after"] >= 1, what="合成一帧")
         self.assertEqual(sm.tail_decoded(0)["next_after"], 1)
+
+
+class SampleVerdict(unittest.TestCase):
+    """采样健康度的归因与处方（纯函数，不碰串口）。
+
+    ★ 这组测试守的是一条纪律：**归因必须能分别指向不同处方**。
+      链路错误查线、帧环挤出加速度、链路饱和降采样 —— 三者混成一个
+      "采样有问题"就等于没诊断。
+    """
+
+    def _v(self, **kw):
+        base = dict(frames=0, err_win=0, err_kinds={}, cover_win=0,
+                    rate_bps=0.0, baud=115200, window_s=10.0)
+        base.update(kw)
+        return sm._sample_verdict(**base)
+
+    def test_idle_is_not_an_alarm(self):
+        v = self._v()
+        self.assertEqual(v["kind"], "idle")
+        self.assertEqual(v["advice"], "")          # 没数据不是故障，不给处方
+
+    def test_link_error_wins_over_other_causes(self):
+        # 链路错误优先级最高：字节流不可靠时，后面的指标都不可信
+        v = self._v(frames=100, err_win=40, err_kinds={"checksum": 40}, cover_win=5)
+        self.assertEqual(v["kind"], "link_error")
+        self.assertIn("共地", v["advice"])
+        self.assertIn("checksum", v["advice"])
+
+    def test_a_few_errors_do_not_raise_alarm(self):
+        # 1000 帧里偶发 2 条坏字节：低于"3 条且 2%"双阈值，不报
+        v = self._v(frames=1000, err_win=2, err_kinds={"checksum": 2})
+        self.assertEqual(v["kind"], "ok")
+
+    def test_consumer_slow_points_at_buffer(self):
+        v = self._v(frames=200, cover_win=37)
+        self.assertEqual(v["kind"], "consumer_slow")
+        self.assertIn("37", v["advice"])
+        self.assertIn("轮询", v["advice"])
+
+    def test_link_saturated_points_at_baud(self):
+        # 115200 8N1 ≈ 11520 B/s；10000 B/s ≈ 86.8% ≥ 85%
+        v = self._v(frames=500, rate_bps=10000.0)
+        self.assertEqual(v["kind"], "link_saturated")
+        self.assertIn("%", v["advice"])
+
+    def test_unknown_baud_does_not_crash(self):
+        v = self._v(frames=10, rate_bps=999999.0, baud="")
+        self.assertEqual(v["kind"], "ok")
+        v2 = self._v(frames=10, rate_bps=999999.0, baud=None)
+        self.assertEqual(v2["kind"], "ok")
+
+    def test_detail_carries_window(self):
+        v = self._v(frames=3)
+        self.assertEqual(v["detail"]["window_s"], 10.0)
+
+
+class StatsShapeParity(unittest.TestCase):
+    """无会话 / 有会话必须返回**同一套键**。
+
+    ★ 残缺骨架是隐形的：前端写 ``r.error_rate ?? 0``，缺失字段会被读成 0，
+      于是"根本没在监视"显示成"零错误、零帧率"的假健康。形状一致才能让
+      消费者只看 ``active`` 判断有没有服务端视角，不必猜哪个键在哪种状态下没有。
+    """
+
+    def _ref_keys(self):
+        # 不 start：frame_stats 只读计数器和时钟，不碰 io
+        s = sm._Session("demo", "COM9", 115200, None)
+        return set(s.frame_stats(10.0))
+
+    def test_idle_branch_has_same_keys(self):
+        old = sm._SESS
+        sm._SESS = None
+        try:
+            got = sm.frame_stats(10.0)
+        finally:
+            sm._SESS = old
+        self.assertEqual(set(got), self._ref_keys() | {"active"})
+        self.assertFalse(got["active"])
+        self.assertEqual(got["verdict"]["kind"], "idle")
+        self.assertEqual(got["verdict"]["advice"], "")
+
+    def test_idle_branch_clamps_window(self):
+        old = sm._SESS
+        sm._SESS = None
+        try:
+            self.assertEqual(sm.frame_stats(0.1)["window_s"], 1.0)
+            self.assertEqual(sm.frame_stats(999)["window_s"], 60.0)
+            self.assertEqual(sm.frame_stats(None)["window_s"], 10.0)
+            self.assertEqual(sm.frame_stats("bad")["window_s"], 10.0)
+        finally:
+            sm._SESS = old
 
 
 if __name__ == "__main__":

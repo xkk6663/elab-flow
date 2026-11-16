@@ -56,6 +56,84 @@ MAX_JOB_STEPS = 2000
 MAX_RUN_S = 60
 MAX_REPEAT_S = 600
 
+
+def parse_interval_ms(value) -> float:
+    """把周期写法解析成毫秒。
+
+    接受 ``1000``、``250ms``、``1s``、``1.5s``、``500us`` / ``500µs``。
+    ★ **纯数字仍按毫秒**：这是历史写法，老配置与老文档不能因为
+      支持了新单位而变义（把 1000 理解成微秒会造成 1000 倍误发）。
+    ★ 换算只在这一处做：面板 / CLI / API 三条路共用，避免各写一遍还写岔。
+    ★ 下限仍由 ``MIN_REPEAT_MS`` 把守 —— ``500us`` 能解析但会被拒，
+      这是**故意的**：Windows 定时器与串口写阻塞都撑不住亚毫秒节拍，
+      不给出"看起来支持"的假象。
+    """
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    text = str(value or "").strip().lower()
+    text = text.replace("μ", "u").replace("µ", "u")
+    if not text:
+        raise ValueError("空值")
+    scale = 1.0
+    # 顺序要紧：先 ms 再 s，否则 "250ms" 会被 s 截成 "250m"
+    for suf, mul in (("ms", 1.0), ("us", 0.001), ("s", 1000.0)):
+        if text.endswith(suf):
+            text = text[: -len(suf)].strip()
+            scale = mul
+            break
+    try:
+        num = float(text)
+    except ValueError:
+        raise ValueError("写成 1000、250ms、1s 或 1.5s 这样的数") from None
+    return num * scale
+
+
+def assign_phases(intervals_ms: list) -> list:
+    """给一组周期挑相位，使"同拍到期"的机会最少。
+
+    移植自 xrdap 的 ``assign_phases``（同余判据 + 按周期降序放置）。
+    代价：条目 i 与 j 同拍到期的比例 ≈ 1 / lcm(div_i, div_j)，
+    且只在 ``(p_i - p_j) % gcd(div_i, div_j) == 0`` 时发生。
+
+    ★ 什么时候用：**已知全部周期任务**时一次性算好各自相位。
+    ★ 我们当前的组件任务是**互斥**的（``_JOB_LOCK``），不存在多任务互撞，
+      所以调度器不会自动调用它。保留它的理由有两条：一是半双工场景下
+      手工把"我方发送"与"目标周期性上报"错开；二是将来若放开并发，
+      不必重新发明算法（xrdap 的同类算法已在真机上验证过）。
+    """
+    n = len(intervals_ms)
+    phases = [0] * n
+    placed: list = []
+    order = sorted(range(n), key=lambda i: -int(intervals_ms[i] or 1))
+    for i in order:
+        div = int(intervals_ms[i] or 1)
+        if div <= 1:
+            placed.append(i)
+            continue
+        best_p, best_cost = 0, None
+        # 周期可能很大（最长 600s）：候选相位只在前 512 个里挑，够用且不卡
+        for p in range(min(div, 512)):
+            cost = 0.0
+            for j in placed:
+                dj = int(intervals_ms[j] or 1)
+                if dj <= 1:
+                    continue
+                g = math.gcd(div, dj)
+                if (p - phases[j]) % g == 0:
+                    cost += g / (div * dj)          # = 1 / lcm(div, dj)
+            if best_cost is None or cost < best_cost:
+                best_p, best_cost = p, cost
+        phases[i] = best_p
+        placed.append(i)
+    return phases
+
+
+def _norm_ms(v: float):
+    """整数值保留 int（与历史 JSON 形状一致），否则留 3 位小数（如 1.5s → 1500）。"""
+    f = float(v)
+    return int(f) if f.is_integer() else round(f, 3)
+
+
 PARAM_TYPES = ("int", "float", "bool", "enum", "string", "hex")
 STEP_KINDS = ("send", "delay", "wait")
 MATCH_KINDS = ("regex", "contains", "exact", "hex")
@@ -426,19 +504,34 @@ def normalize_widget(w) -> tuple[dict | None, list[str]]:
             errs.append("repeat 必须是对象 {interval_ms, count}")
         else:
             try:
-                interval = int(r.get("interval_ms", 0))
-            except (TypeError, ValueError):
-                interval = -1
+                interval = parse_interval_ms(r.get("interval_ms", 0))
+            except (TypeError, ValueError) as exc:
+                # 解析失败 → 记错并落回下限，避免下面再报一遍同样的错
+                errs.append(f"repeat.interval_ms 无效：{r.get('interval_ms')!r}（{exc}）")
+                interval = float(MIN_REPEAT_MS)
             if interval < MIN_REPEAT_MS:
-                errs.append(f"repeat.interval_ms 必须 ≥{MIN_REPEAT_MS}：{r.get('interval_ms')!r}")
+                errs.append(f"repeat.interval_ms 必须 ≥{MIN_REPEAT_MS}ms：{r.get('interval_ms')!r}")
             try:
                 count = int(r.get("count", 0))
             except (TypeError, ValueError):
                 count = -1
             if count < 0:
                 errs.append(f"repeat.count 必须 ≥0（0 = 直到手动停止）：{r.get('count')!r}")
-            repeat = {"interval_ms": max(MIN_REPEAT_MS, interval),
-                      "count": max(0, count)}
+            # 相位（可选）：首拍延后多少毫秒。范围 [0, 周期) —— 超出没有意义
+            ph = 0
+            if r.get("phase_ms") is not None:
+                try:
+                    ph = int(r.get("phase_ms"))
+                except (TypeError, ValueError):
+                    errs.append(f"repeat.phase_ms 必须是整数毫秒：{r.get('phase_ms')!r}")
+                    ph = 0
+                else:
+                    iv = int(max(MIN_REPEAT_MS, interval))
+                    if ph < 0 or ph >= iv:
+                        errs.append(f"repeat.phase_ms 必须落在 [0, {iv})：{r.get('phase_ms')!r}")
+                        ph = 0
+            repeat = {"interval_ms": _norm_ms(max(MIN_REPEAT_MS, interval)),
+                      "count": max(0, count), "phase_ms": ph}
 
     if errs:
         return None, errs
@@ -688,18 +781,27 @@ def _paused(job: dict) -> bool:
 
 
 def _sleep_step(job: dict, seconds: float) -> bool:
-    """可取消 / 可暂停的延时。返回 ``False`` 表示被取消（暂停会延长剩余量）。"""
-    remaining = max(0.0, float(seconds))
-    while remaining > 0:
+    """可取消 / 可暂停的延时。返回 ``False`` 表示被取消（暂停会延长剩余量）。
+
+    ★ 必须按**截止时刻**算，不能"每次减一片"：Windows 的定时器粒度约 15.6ms，
+      ``sleep(0.05)`` 实际会睡 50–62ms。减片写法把每片的超出量**累加**起来，
+      1200ms 的节拍要切 24 片 → 实测慢 39ms（真机上量到 1239ms），
+      而且一拍一拍累积，100 拍能漂掉 4 秒。
+      换成"每轮用 now 重算 remain"后，超出量只影响最后一片、且不累积。
+    """
+    deadline = time.monotonic() + max(0.0, float(seconds))
+    while True:
         if job["cancel"]:
             return False
         if _paused(job):
             time.sleep(0.05)
+            # 暂停多久就顺延多久：否则暂停会把节拍"吃掉"
+            deadline += 0.05
             continue
-        slice_s = min(0.05, remaining)
-        time.sleep(slice_s)
-        remaining -= slice_s
-    return True
+        remain = deadline - time.monotonic()
+        if remain <= 0:
+            return True
+        time.sleep(min(0.05, remain))
 
 
 def _text_matches(kind: str, value: str, text: str) -> bool:
@@ -854,9 +956,12 @@ def _job_main(cfg: Config, project: str, via_label: str, plan: dict, job: dict,
     max_s = MAX_REPEAT_S if repeat_cfg else MAX_RUN_S
     deadline = started + max_s
     interval = (repeat_cfg["interval_ms"] / 1000.0) if repeat_cfg else 0.0
+    # 相位：首拍延后 phase_ms，用来把"我方发送"与目标侧的周期上报错开
+    # （半双工串口上同相会让每次请求都撞在对方发送窗口里）。
+    phase = (float(repeat_cfg.get("phase_ms") or 0) / 1000.0) if repeat_cfg else 0.0
     count = int(repeat_cfg["count"]) if repeat_cfg else 1
     rounds = 0
-    next_at = started
+    next_at = started + phase
     try:
         while True:
             if job["cancel"]:
@@ -1026,16 +1131,17 @@ def run_raw(cfg: Config, project: str, data: str, *, newline: bool = True,
     repeat_cfg = None
     if interval_ms is not None:
         try:
-            interval_ms = int(interval_ms)
-        except (TypeError, ValueError):
+            ival = parse_interval_ms(interval_ms)
+        except (TypeError, ValueError) as exc:
             return {"ok": False, "stage": "validate",
-                    "error": f"interval_ms 必须是整数：{interval_ms!r}"}
-        if interval_ms < MIN_REPEAT_MS:
+                    "error": f"发送间隔写法不对：{interval_ms!r}（{exc}）"}
+        if ival < MIN_REPEAT_MS:
             return {"ok": False, "stage": "validate",
-                    "error": f"发送间隔不能小于 {MIN_REPEAT_MS}ms（当前 {interval_ms}ms）"}
-        if interval_ms > MAX_REPEAT_S * 1000:
+                    "error": f"发送间隔不能小于 {MIN_REPEAT_MS}ms（当前 {_norm_ms(ival)}ms）"}
+        if ival > MAX_REPEAT_S * 1000:
             return {"ok": False, "stage": "validate",
                     "error": f"发送间隔不能大于 {MAX_REPEAT_S * 1000}ms"}
+        interval_ms = _norm_ms(ival)
         try:
             count = int(count)
         except (TypeError, ValueError):

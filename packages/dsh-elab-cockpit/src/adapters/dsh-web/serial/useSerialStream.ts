@@ -6,6 +6,11 @@
  *
  * ★ 纪元纪律：`epoch` 每次 open 自增。发现变化 → **立即重置两个游标**。
  * ★ 轮询而非 SSE：串口流不属于任何 run，500ms 一次足够"人眼实时"。
+ *
+ * ★ **数据不驱动重绘**（设计约束，改成 SSE 推送时必须遵守）：
+ *   帧/统计到达**不能触发渲染**，界面按自己的固定节拍重绘 ——
+ *   否则 1kHz 的帧会把渲染拖死，表现就是"越接越卡"。
+ *   这是从 XRDAP-Host 的 worker 学来的（它把 Frames/Stats 标为 quiet 事件）。
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'

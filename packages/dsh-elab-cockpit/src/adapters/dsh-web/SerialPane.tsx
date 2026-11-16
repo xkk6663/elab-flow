@@ -29,7 +29,9 @@ import {
   b64ToBytes,
   bytesToB64,
   captureText,
+  decimateIndices,
   fmtDuration,
+  fmtRate,
   fmtValue,
   hexDump,
   hexDumpRows,
@@ -1514,7 +1516,7 @@ export function SerialPane(props: SerialPaneProps): ReactNode {
       ) : null}
       {lossy > 0 ? (
         <div style={barWarn}>
-          {`环形缓冲已挤出：行 ≥${stream.gapLines} / 批次 ≥${stream.gapChunks}（只报告不抹平；完整留档请用「导出」或闭环 monitor 事件）`}
+          {`环形缓冲已挤出：行 ≥${stream.gapLines} / 批次 ≥${stream.gapChunks} —— 这是面板这边取数据不够快（消费端），不是链路错：缩短保留窗口或加快轮询；要全量留档请用「导出」或闭环 monitor 事件（只报告不抹平）`}
         </div>
       ) : null}
 
@@ -2175,10 +2177,12 @@ function WaveChart(props: {
       ctx.strokeStyle = palette[ch % palette.length]; ctx.lineWidth = 1.4
       ctx.beginPath()
       let started = false
-      for (let i = 0; i < values.length; i++) {
-        if (!Number.isFinite(values[i])) { started = false; continue }
+      // 按像素桶抽稀：每桶保 min+max，尖峰不会被平均掉（像素列数就是桶数）
+      for (const i of decimateIndices(values, plotW)) {
+        const v = values[i]
+        if (!Number.isFinite(v)) { started = false; continue }
         const x = xOf(i)
-        const y = valueToY(values[i], range.lo, range.hi, plotH, gain, offset) + plotTop
+        const y = valueToY(v, range.lo, range.hi, plotH, gain, offset) + plotTop
         if (!started) { ctx.moveTo(x, y); started = true } else ctx.lineTo(x, y)
       }
       ctx.stroke()
@@ -2422,6 +2426,7 @@ function WaveChart(props: {
                 <span>B #{pb.index}{pb.t_us !== undefined ? ` · ${new Date(pb.t_us / 1000).toISOString().slice(11, 23)}` : ''}</span>
                 <span style={{ color: 'var(--elab-fg-primary)', fontWeight: 600 }}>
                   Δ帧 {delta?.d_frames ?? '—'}　Δt {fmtDuration(delta?.dt_us ?? null)}
+                  {delta?.dt_us ? `（${fmtRate(delta.dt_us)}）` : ''}
                 </span>
               </>
             ) : (

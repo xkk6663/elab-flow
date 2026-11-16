@@ -42,6 +42,60 @@ export function autoRange(values: Array<number | null>): Range | null {
 }
 
 /**
+ * 按像素桶抽稀：每桶保留**最小值和最大值**所在的下标，尖峰不会被平均掉。
+ *
+ * ★ 为什么不是"每 bucket 取一个采样点"：那样毛刺/抖动会被跳过，波形看起来
+ *   平滑了但**信息是假的**。min+max 保证任何桶内的极值一定出现在屏幕上。
+ * ★ 只作用于**显示层**，不改数据；调用方传 buckets ≈ 绘图区像素宽度。
+ * ★ 无效值（null/NaN/±∞）是"断线"信号：每桶只保留首个，避免把断点抽没
+ *   导致两条本不相连的线段被错误连起来。
+ *
+ * 返回按原始下标升序排列的下标子集（可直接用于按原 x 映射绘制）。
+ */
+export function decimateIndices(
+  values: Array<number | null>,
+  buckets: number,
+): number[] {
+  const n = values.length
+  if (n === 0) return []
+  const b = Math.max(1, Math.floor(buckets))
+  // 点本来就比桶少（或刚好多一点）：原样返回，不做任何取舍
+  if (n <= b * 2) {
+    const all: number[] = new Array(n)
+    for (let i = 0; i < n; i++) all[i] = i
+    return all
+  }
+  const out: number[] = []
+  const width = n / b
+  const push = (i: number): void => {
+    if (i >= 0 && out[out.length - 1] !== i) out.push(i)
+  }
+  for (let k = 0; k < b; k++) {
+    const s = Math.floor(k * width)
+    const e = Math.min(n, Math.floor((k + 1) * width))
+    if (s >= e) continue
+    let lo = -1
+    let hi = -1
+    let brk = -1
+    for (let i = s; i < e; i++) {
+      const v = values[i]
+      if (v === null || !Number.isFinite(v)) {
+        if (brk < 0) brk = i
+        continue
+      }
+      if (lo < 0 || v < (values[lo] as number)) lo = i
+      if (hi < 0 || v > (values[hi] as number)) hi = i
+    }
+    // 同一桶内按出现顺序输出，保证 x 单调（不会在桶内折返画锯齿）
+    const picks = [brk, lo, hi].filter((i) => i >= 0).sort((a, z) => a - z)
+    for (const i of picks) push(i)
+  }
+  // 末点必留：否则曲线右端会缺一小截（最后一桶可能只取到极值点）
+  if (n > 0) push(n - 1)
+  return out
+}
+
+/**
  * 值 → 画布 y（顶部为 0）。
  *
  * `gain`/`offset` 是**用户显式坐标**：`v' = v * gain + offset`。
@@ -123,6 +177,21 @@ export function fmtDuration(us: number | null): string {
   if (a < 1000) return `${sign}${round(a, 1)} μs`
   if (a < 1_000_000) return `${sign}${round(a / 1000, 3)} ms`
   return `${sign}${round(a / 1_000_000, 3)} s`
+}
+
+/**
+ * 把 Δt 换算成频率（1/Δt），自动选 Hz/kHz/MHz。
+ *
+ * ★ 测周期时人真正想要的是频率：Δt = 1.000 ms → 1.000 kHz。手算容易出错，
+ *   而且 Δt 小时 Hz 更直观（500 μs → 2 kHz）。Δt 为 0 / 无时间源 → 空串。
+ */
+export function fmtRate(us: number | null): string {
+  if (us === null || !Number.isFinite(us) || us === 0) return ''
+  const hz = 1_000_000 / Math.abs(us)
+  if (!Number.isFinite(hz) || hz === 0) return ''
+  if (hz >= 1e6) return `${round(hz / 1e6, 3)} MHz`
+  if (hz >= 1e3) return `${round(hz / 1e3, 3)} kHz`
+  return `${round(hz, 3)} Hz`
 }
 
 /** 数值格式化：去除浮点尾巴（0.30000000000000004 → 0.3），保留最多 4 位小数。 */

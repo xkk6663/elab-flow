@@ -583,6 +583,165 @@ class TestRaw(Base):
         self.assertEqual(r["rounds"], 1)
 
 
+class TestIntervalUnit(Base):
+    """周期写法：纯数字仍是毫秒（兼容红线），带单位的按单位换算。
+
+    ★ 为什么这条要钉死：把 ``1000`` 改成"微秒"会让所有老配置**快 1000 倍**，
+      串口瞬间被灌满。新写法只能是**新增**，不能改旧义。
+    """
+
+    def test_plain_number_is_still_milliseconds(self):
+        self.assertEqual(sw.parse_interval_ms(1000), 1000.0)
+        self.assertEqual(sw.parse_interval_ms("1000"), 1000.0)
+        self.assertEqual(sw.parse_interval_ms("  250 "), 250.0)
+
+    def test_units_convert(self):
+        self.assertEqual(sw.parse_interval_ms("250ms"), 250.0)
+        self.assertEqual(sw.parse_interval_ms("1s"), 1000.0)
+        self.assertEqual(sw.parse_interval_ms("1.5s"), 1500.0)
+        self.assertEqual(sw.parse_interval_ms(" 2S "), 2000.0)   # 大小写不敏感
+        self.assertAlmostEqual(sw.parse_interval_ms("500us"), 0.5)
+        # µ / μ 两种微符号都要认（键盘上打出来的可能是任意一种）
+        self.assertAlmostEqual(sw.parse_interval_ms("500µs"), 0.5)
+        self.assertAlmostEqual(sw.parse_interval_ms("500μs"), 0.5)
+
+    def test_ms_is_not_swallowed_by_s(self):
+        # 解析顺序陷阱："250ms" 若先匹配 "s" 会变成 "250m" → 解析失败
+        self.assertEqual(sw.parse_interval_ms("250ms"), 250.0)
+
+    def test_bad_text_is_rejected(self):
+        for bad in ("", "fast", "ms", "1.2.3s"):
+            with self.assertRaises(ValueError):
+                sw.parse_interval_ms(bad)
+
+    def test_profile_accepts_unit_and_stores_int_ms(self):
+        w = _one_step(repeat={"interval_ms": "1s", "count": 0})
+        r = sw.save(self.cfg, "f411", w, 0)
+        self.assertTrue(r["ok"])
+        doc = sw.load(self.cfg, "f411")
+        # 落盘是整数 1000（不是 1000.0）：保持既有 JSON 形状
+        self.assertEqual(doc["widgets"][0]["repeat"]["interval_ms"], 1000)
+        self.assertIsInstance(doc["widgets"][0]["repeat"]["interval_ms"], int)
+
+    def test_sub_ms_parses_but_floor_rejects(self):
+        # 500us 数学上成立，但低于 MIN_REPEAT_MS → 明确拒绝，不给"看起来支持"
+        with self.assertRaises(ElabError) as cm:
+            sw.save(self.cfg, "f411",
+                    _one_step(repeat={"interval_ms": "500us", "count": 0}), 0)
+        self.assertIn("20ms", str(cm.exception))
+
+
+class TestPhase(Base):
+    """相位：显式配置 + 错峰算法（C2）。
+
+    ★ 为什么只测到"配置 + 算法"这一层：组件任务当前是**互斥**的
+      （``_JOB_LOCK``），自动错峰没有作用对象；调度里的相位只影响首拍
+      延后，端到端计时测试靠 sleep，天然 flaky。算法本身是纯函数，
+      可以精确断言 —— 把易漂的部分留给真机验收。
+    """
+
+    def test_assign_phases_separates_equal_periods(self):
+        ph = sw.assign_phases([1000, 1000, 1000])
+        self.assertEqual(len(ph), 3)
+        self.assertEqual(len(set(ph)), 3)   # 三个同周期不能挤在同一拍
+
+    def test_assign_phases_keeps_fast_items_at_zero(self):
+        ph = sw.assign_phases([1, 100, 100])
+        self.assertEqual(ph[0], 0)          # 每拍都发的条目没有相位可言
+
+    def test_assign_phases_is_deterministic(self):
+        a = sw.assign_phases([10, 20, 30, 100])
+        c = sw.assign_phases([10, 20, 30, 100])
+        self.assertEqual(a, c)
+
+    def test_assign_phases_phases_are_in_range(self):
+        ivs = [20, 50, 100, 250, 1000, 60000]
+        for p, iv in zip(sw.assign_phases(ivs), ivs):
+            self.assertGreaterEqual(p, 0)
+            self.assertLess(p, max(1, iv))
+
+    def test_profile_accepts_phase_and_stores_it(self):
+        w = _one_step(repeat={"interval_ms": 1000, "count": 0, "phase_ms": 250})
+        r = sw.save(self.cfg, "f411", w, 0)
+        self.assertTrue(r["ok"])
+        doc = sw.load(self.cfg, "f411")
+        self.assertEqual(doc["widgets"][0]["repeat"]["phase_ms"], 250)
+
+    def test_phase_out_of_range_rejected(self):
+        # 相位 ≥ 周期 没有意义（等于"下一拍"，会和 phase - 周期 完全等价）
+        with self.assertRaises(ElabError) as cm:
+            sw.save(self.cfg, "f411",
+                    _one_step(repeat={"interval_ms": 1000, "count": 0,
+                                      "phase_ms": 1000}), 0)
+        self.assertIn("phase_ms", str(cm.exception))
+
+    def test_absent_phase_defaults_to_zero(self):
+        w = _one_step(repeat={"interval_ms": 500, "count": 0})
+        sw.save(self.cfg, "f411", w, 0)
+        doc = sw.load(self.cfg, "f411")
+        self.assertEqual(doc["widgets"][0]["repeat"]["phase_ms"], 0)
+
+
+class TestSleepStep(unittest.TestCase):
+    """节拍睡眠不能累积漂移。
+
+    ★ 真机踩到的：Windows 定时器粒度 ~15.6ms，`sleep(0.05)` 实睡 50–62ms。
+      减片写法把每片的超出量累加，1200ms 的节拍切 24 片 → 实测 1239ms，
+      且一拍一拍累积（100 拍漂 4 秒）。这里用**假时钟**把它钉死：
+      每片都超出 20ms，正确实现只该溢出一次，错误实现溢出 N 次。
+    """
+
+    class _Clock:
+        def __init__(self, overshoot=0.02):
+            self.t = 1000.0
+            self.overshoot = overshoot
+            self.slept = 0.0
+
+        def monotonic(self):
+            return self.t
+
+        def sleep(self, s):
+            self.t += s + self.overshoot
+            self.slept += s + self.overshoot
+
+    def _run(self, seconds, *, paused_until=0):
+        clk = self._Clock()
+        job = {"cancel": False, "paused": paused_until > 0}
+        calls = {"n": 0}
+        real_sleep = clk.sleep
+
+        def sleep(s):
+            calls["n"] += 1
+            if paused_until and calls["n"] >= paused_until:
+                job["paused"] = False
+            real_sleep(s)
+
+        clk.sleep = sleep
+        with mock.patch.object(sw, "time", clk):
+            ok = sw._sleep_step(job, seconds)
+        return ok, clk.slept
+
+    def test_no_accumulated_overshoot(self):
+        ok, slept = self._run(0.25)
+        self.assertTrue(ok)
+        # 减片写法会睡到 0.35（5 片 × 70ms）；截止时刻写法只溢出一次
+        self.assertLessEqual(slept, 0.30)
+        self.assertGreaterEqual(slept, 0.25)
+
+    def test_pause_extends_deadline_not_eats_it(self):
+        # 前 3 次 sleep 处于暂停态（每次 50ms），之后恢复
+        ok, slept = self._run(0.2, paused_until=3)
+        self.assertTrue(ok)
+        # 暂停的 ~150ms 必须顺延，不能被当成"已经睡过"
+        self.assertGreaterEqual(slept, 0.30)
+
+    def test_cancel_returns_false(self):
+        clk = self._Clock()
+        with mock.patch.object(sw, "time", clk):
+            self.assertFalse(sw._sleep_step({"cancel": True, "paused": False}, 1.0))
+        self.assertEqual(clk.slept, 0.0)
+
+
 if __name__ == "__main__":
     unittest.main()
 

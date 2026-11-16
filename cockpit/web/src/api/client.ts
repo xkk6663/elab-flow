@@ -722,6 +722,8 @@ export const api = {
       variants?: Record<string, number>;
       error_rate?: number;
       pending_bytes?: number;
+      /** 采样健康度归因 + 处方（内核算，前端只显示） */
+      verdict?: { kind: string; advice: string; detail?: Record<string, unknown> };
     }>(`/api/serial/monitor/stats?window_s=${windowS}`),
 
   /** 模板 → 工程 profile（走 rev 乐观锁，不覆盖冲突）。 */
@@ -929,7 +931,11 @@ export const api = {
   /** GET /api/debug/variables —— 局部/参数/子节点。 */
   debugVariables: (opts: {
     frame?: number;
-    scope?: "locals" | "args" | "children";
+    /**
+     * locals/args 跟随帧；globals/statics 是**文件作用域**（与帧无关）。
+     * `children` 是某个对象节点的成员展开。
+     */
+    scope?: "locals" | "args" | "children" | "globals" | "statics";
     var?: string;
     debugSession?: string;
   } = {}) => {

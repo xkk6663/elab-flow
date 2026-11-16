@@ -31,7 +31,9 @@ import type {
 } from "../api/types";
 import {
   autoRange,
+  decimateIndices,
   fmtDuration,
+  fmtRate,
   fmtValue,
   measure,
   nearestFrameIndex,
@@ -855,11 +857,13 @@ export function SerialWorkspace({ stream, caps, project, running }: SerialWorksp
   // 会话共享解码时才有真正的"服务端视角"（它在实时读口）：帧率、到达间隔、
   // 错误分类都由内核算好，这里只渲染。离线波形走本地解码，不轮询。
   const [health, setHealth] = useState<{
+    active: boolean;
     fps: number;
     interval: string;
     errorRate: number;
     pending: number;
     variants: Record<string, number>;
+    verdict?: { kind: string; advice: string };
   } | null>(null);
 
   useEffect(() => {
@@ -874,11 +878,13 @@ export function SerialWorkspace({ stream, caps, project, running }: SerialWorksp
         if (dropped) return;
         const iv = r.interval_ms;
         setHealth({
+          active: r.active !== false,
           fps: r.fps ?? 0,
           interval: iv ? `${iv.mean.toFixed(0)}/${iv.p95.toFixed(0)}ms` : "—",
           errorRate: r.error_rate ?? 0,
           pending: r.pending_bytes ?? 0,
           variants: r.variants ?? {},
+          verdict: r.verdict,
         });
       } catch {
         if (!dropped) setHealth(null);     // 面板不能因为统计挂了而空白
@@ -1950,21 +1956,34 @@ export function SerialWorkspace({ stream, caps, project, running }: SerialWorksp
                 {decodeMeta?.pending ? ` · 半帧 ${decodeMeta.pending} B（下一轮续解）` : ""}
                 {health ? (
                   <span className={s.waveHealth}>
-                    <span title="最近 10 秒帧率">{health.fps.toFixed(1)} fps</span>
-                    <span title="帧到达间隔：均值/p95">Δ {health.interval}</span>
-                    <span
-                      className={health.errorRate > 0 ? s.waveHealthBad : undefined}
-                      title="错误帧占比（帧头/长度/校验/未知 id）"
-                    >
-                      错 {(health.errorRate * 100).toFixed(1)}%
-                    </span>
-                    {speciesCount(health.variants) > 1 ? (
-                      <span title={variantSummary(health.variants)}>
-                        {speciesCount(health.variants)} 种消息
+                    {health.active ? (
+                      <>
+                        <span title="最近 10 秒帧率">{health.fps.toFixed(1)} fps</span>
+                        <span title="帧到达间隔：均值/p95">Δ {health.interval}</span>
+                        <span
+                          className={health.errorRate > 0 ? s.waveHealthBad : undefined}
+                          title="错误帧占比（帧头/长度/校验/未知 id）"
+                        >
+                          错 {(health.errorRate * 100).toFixed(1)}%
+                        </span>
+                        {speciesCount(health.variants) > 1 ? (
+                          <span title={variantSummary(health.variants)}>
+                            {speciesCount(health.variants)} 种消息
+                          </span>
+                        ) : null}
+                        {health.pending > 0 ? <span>半帧 {health.pending} B</span> : null}
+                      </>
+                    ) : (
+                      // 没有 live 会话时内核不给服务端视角：写"错 0.0%"是假健康
+                      <span title="监视会话已结束或未开始，内核没有在读口">
+                        无服务端视角
                       </span>
-                    ) : null}
-                    {health.pending > 0 ? <span>半帧 {health.pending} B</span> : null}
+                    )}
                   </span>
+                ) : null}
+                {/* 采样诊断：数字之外的"下一步做什么"。归因在内核，面板只显示，不重复判断 */}
+                {health?.verdict?.advice ? (
+                  <div className={s.waveAdvice}>{health.verdict.advice}</div>
                 ) : null}
               </div>
             ) : null}
@@ -2316,7 +2335,8 @@ function WaveChart({
       ctx.lineWidth = 1.4;
       ctx.beginPath();
       let started = false;
-      for (let i = 0; i < values.length; i++) {
+      // 按像素桶抽稀：每桶保 min+max，尖峰不会被平均掉（像素列数就是桶数）
+      for (const i of decimateIndices(values, plotW)) {
         const v = values[i];
         if (v === null || !Number.isFinite(v)) { started = false; continue; }
         const x = xOf(i);
@@ -2659,6 +2679,7 @@ function WaveChart({
                 <span>B #{pb.index}{pb.t_us !== undefined ? ` · ${new Date(pb.t_us / 1000).toISOString().slice(11, 23)}` : ""}</span>
                 <span className={s.measureStrong}>
                   Δ帧 {delta?.d_frames ?? "—"}　Δt {fmtDuration(delta?.dt_us ?? null)}
+                  {delta?.dt_us ? `（${fmtRate(delta.dt_us)}）` : ""}
                 </span>
               </>
             ) : (
