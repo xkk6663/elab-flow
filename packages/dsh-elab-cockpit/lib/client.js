@@ -434,6 +434,42 @@ function autoRange(values) {
   }
   return { lo, hi };
 }
+function decimateIndices(values, buckets) {
+  const n = values.length;
+  if (n === 0) return [];
+  const b = Math.max(1, Math.floor(buckets));
+  if (n <= b * 2) {
+    const all = new Array(n);
+    for (let i = 0; i < n; i++) all[i] = i;
+    return all;
+  }
+  const out = [];
+  const width = n / b;
+  const push = (i) => {
+    if (i >= 0 && out[out.length - 1] !== i) out.push(i);
+  };
+  for (let k = 0; k < b; k++) {
+    const s = Math.floor(k * width);
+    const e = Math.min(n, Math.floor((k + 1) * width));
+    if (s >= e) continue;
+    let lo = -1;
+    let hi = -1;
+    let brk = -1;
+    for (let i = s; i < e; i++) {
+      const v = values[i];
+      if (v === null || !Number.isFinite(v)) {
+        if (brk < 0) brk = i;
+        continue;
+      }
+      if (lo < 0 || v < values[lo]) lo = i;
+      if (hi < 0 || v > values[hi]) hi = i;
+    }
+    const picks = [brk, lo, hi].filter((i) => i >= 0).sort((a, z) => a - z);
+    for (const i of picks) push(i);
+  }
+  if (n > 0) push(n - 1);
+  return out;
+}
 function valueToY(v, lo, hi, height, gain = 1, offset = 0) {
   const span = hi - lo;
   if (!Number.isFinite(span) || span === 0) return height / 2;
@@ -476,6 +512,14 @@ function fmtDuration(us) {
   if (a < 1e3) return `${sign}${round(a, 1)} \u03BCs`;
   if (a < 1e6) return `${sign}${round(a / 1e3, 3)} ms`;
   return `${sign}${round(a / 1e6, 3)} s`;
+}
+function fmtRate(us) {
+  if (us === null || !Number.isFinite(us) || us === 0) return "";
+  const hz = 1e6 / Math.abs(us);
+  if (!Number.isFinite(hz) || hz === 0) return "";
+  if (hz >= 1e6) return `${round(hz / 1e6, 3)} MHz`;
+  if (hz >= 1e3) return `${round(hz / 1e3, 3)} kHz`;
+  return `${round(hz, 3)} Hz`;
 }
 function fmtValue(v) {
   if (v === null || v === void 0 || !Number.isFinite(v)) return "\u2014";
@@ -1325,6 +1369,7 @@ function DebugPane(props) {
   const [frames, setFrames] = useState([]);
   const [frameIdx, setFrameIdx] = useState(0);
   const [varsMode, setVarsMode] = useState("locals");
+  const [varsNotice, setVarsNotice] = useState("");
   const [vars, setVars] = useState([]);
   const [children, setChildren] = useState({});
   const [regs, setRegs] = useState([]);
@@ -1344,6 +1389,9 @@ function DebugPane(props) {
   const [watches, setWatches] = useState([]);
   const [watchExpr, setWatchExpr] = useState("");
   const [watchRev, setWatchRev] = useState(0);
+  const [evalExpr, setEvalExpr] = useState("");
+  const [evalRes, setEvalRes] = useState(null);
+  const [evalErr, setEvalErr] = useState("");
   const [memAddr, setMemAddr] = useState("0x20000000");
   const [memCount, setMemCount] = useState("64");
   const [mem, setMem] = useState(null);
@@ -1406,6 +1454,7 @@ function DebugPane(props) {
       ]);
       setFrames(st.frames);
       setVars(vs.nodes);
+      setVarsNotice(vs.notice ?? "");
       setRegs(rg.groups);
       setBps(bp.breakpoints);
       setAllowWrite(bp.allow_write === true);
@@ -1450,6 +1499,17 @@ function DebugPane(props) {
     if (snap?.state !== "stopped") return;
     void refreshExtra();
   }, [tab, snap?.stop?.seq]);
+  const runEval = useCallback(async () => {
+    const expr = evalExpr.trim();
+    if (expr === "") return;
+    setEvalErr("");
+    try {
+      setEvalRes(await dbg.debugEvaluate({ expr, sessionId }));
+    } catch (e) {
+      setEvalRes(null);
+      setEvalErr(e instanceof Error ? e.message : String(e));
+    }
+  }, [evalExpr, sessionId]);
   const addWatch = useCallback(async () => {
     const expr = watchExpr.trim();
     if (expr === "") return;
@@ -1624,6 +1684,7 @@ function DebugPane(props) {
     if (s === null || s.state !== "stopped") return;
     void dbg.debugVariables({ frame: idx, scope: varsMode, sessionId }).then((r) => {
       setVars(r.nodes);
+      setVarsNotice(r.notice ?? "");
       setChildren({});
     }).catch(() => {
     });
@@ -1632,6 +1693,7 @@ function DebugPane(props) {
     if (snap?.state !== "stopped") return;
     void dbg.debugVariables({ frame: frameIdx, scope: varsMode, sessionId }).then((r) => {
       setVars(r.nodes);
+      setVarsNotice(r.notice ?? "");
       setChildren({});
     }).catch(() => {
     });
@@ -1955,7 +2017,7 @@ function DebugPane(props) {
     /* @__PURE__ */ react_default.createElement("span", { style: { flex: "0 0 auto", maxWidth: "45%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: f.pc ? "var(--elab-accent)" : "var(--elab-fg-primary)", fontFamily: "var(--elab-font-mono)", fontSize: "var(--elab-fs-xs)" } }, f.func),
     /* @__PURE__ */ react_default.createElement("span", { style: { flex: "1 1 auto", minWidth: 0, marginLeft: "auto", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--elab-fg-muted)", fontFamily: "var(--elab-font-mono)", fontSize: "var(--elab-fs-xs)" }, title: f.file === "" ? "" : `${f.file}:${f.line ?? "?"}` }, f.file === "" ? "" : `${f.file}:${f.line ?? "?"}`),
     f.addr !== "" && /* @__PURE__ */ react_default.createElement("span", { style: { flex: "0 0 auto", color: "var(--elab-fg-muted)", fontFamily: "var(--elab-font-mono)", fontSize: "var(--elab-fs-xs)" } }, f.addr)
-  )), snap.threads.length > 1 && /* @__PURE__ */ react_default.createElement("div", { style: { ...ROW, color: "var(--elab-fg-muted)" } }, snap.threads.map((t) => `${t.current ? "\u25CF" : "\u25CB"} ${t.name || `#${t.id}`}`).join("   "))), tab === "vars" && snap !== null && /* @__PURE__ */ react_default.createElement("div", null, /* @__PURE__ */ react_default.createElement("div", { style: { display: "flex", gap: "4px", padding: "4px 6px" } }, /* @__PURE__ */ react_default.createElement("button", { type: "button", onClick: () => setVarsMode("locals"), style: { ...BTN, color: varsMode === "locals" ? "var(--elab-accent)" : "var(--elab-fg-muted)" } }, "\u5C40\u90E8"), /* @__PURE__ */ react_default.createElement("button", { type: "button", onClick: () => setVarsMode("args"), style: { ...BTN, color: varsMode === "args" ? "var(--elab-accent)" : "var(--elab-fg-muted)" } }, "\u53C2\u6570"), /* @__PURE__ */ react_default.createElement("span", { style: { marginLeft: "auto", color: "var(--elab-fg-muted)", ...MONO } }, `\u5E27 #${frameIdx}`)), vars.length === 0 && /* @__PURE__ */ react_default.createElement("div", { style: { padding: "8px", color: "var(--elab-fg-muted)", ...MONO } }, "\uFF08\u65E0\u53D8\u91CF\uFF1B\u53EF\u80FD\u672A\u5E26 -g \u6216\u5DF2\u4F18\u5316\uFF09"), vars.map((v) => /* @__PURE__ */ react_default.createElement(VarRow, { key: v.name, node: v, path: v.name, depth: 0, open: children, onToggle: expandVar }))), tab === "regs" && snap !== null && /* @__PURE__ */ react_default.createElement("div", null, /* @__PURE__ */ react_default.createElement("div", { style: { display: "flex", gap: "4px", alignItems: "center", padding: "4px 6px", flexWrap: "wrap" } }, /* @__PURE__ */ react_default.createElement(
+  )), snap.threads.length > 1 && /* @__PURE__ */ react_default.createElement("div", { style: { ...ROW, color: "var(--elab-fg-muted)" } }, snap.threads.map((t) => `${t.current ? "\u25CF" : "\u25CB"} ${t.name || `#${t.id}`}`).join("   "))), tab === "vars" && snap !== null && /* @__PURE__ */ react_default.createElement("div", null, /* @__PURE__ */ react_default.createElement("div", { style: { display: "flex", gap: "4px", padding: "4px 6px" } }, /* @__PURE__ */ react_default.createElement("button", { type: "button", onClick: () => setVarsMode("locals"), style: { ...BTN, color: varsMode === "locals" ? "var(--elab-accent)" : "var(--elab-fg-muted)" } }, "\u5C40\u90E8"), /* @__PURE__ */ react_default.createElement("button", { type: "button", onClick: () => setVarsMode("args"), style: { ...BTN, color: varsMode === "args" ? "var(--elab-accent)" : "var(--elab-fg-muted)" } }, "\u53C2\u6570"), /* @__PURE__ */ react_default.createElement("button", { type: "button", onClick: () => setVarsMode("globals"), style: { ...BTN, color: varsMode === "globals" ? "var(--elab-accent)" : "var(--elab-fg-muted)" } }, "\u5168\u5C40"), /* @__PURE__ */ react_default.createElement("button", { type: "button", onClick: () => setVarsMode("statics"), style: { ...BTN, color: varsMode === "statics" ? "var(--elab-accent)" : "var(--elab-fg-muted)" } }, "\u672C\u6587\u4EF6 static"), /* @__PURE__ */ react_default.createElement("span", { style: { marginLeft: "auto", color: "var(--elab-fg-muted)", ...MONO } }, varsMode === "locals" || varsMode === "args" ? `\u5E27 #${frameIdx}` : "\u6587\u4EF6\u4F5C\u7528\u57DF")), vars.length === 0 && /* @__PURE__ */ react_default.createElement("div", { style: { padding: "8px", color: "var(--elab-fg-muted)", ...MONO } }, varsNotice !== "" ? varsNotice : "\uFF08\u65E0\u53D8\u91CF\uFF1B\u53EF\u80FD\u672A\u5E26 -g \u6216\u5DF2\u4F18\u5316\uFF09"), vars.map((v) => /* @__PURE__ */ react_default.createElement(VarRow, { key: v.name, node: v, path: v.name, depth: 0, open: children, onToggle: expandVar }))), tab === "regs" && snap !== null && /* @__PURE__ */ react_default.createElement("div", null, /* @__PURE__ */ react_default.createElement("div", { style: { display: "flex", gap: "4px", alignItems: "center", padding: "4px 6px", flexWrap: "wrap" } }, /* @__PURE__ */ react_default.createElement(
     "select",
     {
       value: regGroup,
@@ -2037,6 +2099,17 @@ function DebugPane(props) {
       style: INPUT
     }
   ), /* @__PURE__ */ react_default.createElement("input", { value: bpCond, onChange: (e) => setBpCond(e.currentTarget.value), placeholder: "\u6761\u4EF6\uFF08\u53EF\u9009\uFF09", style: { ...INPUT, flex: "1 1 60px", minWidth: 0 } }), /* @__PURE__ */ react_default.createElement("button", { type: "button", onClick: () => void addBreakpoint(), style: { ...BTN, flex: "0 0 auto", color: "var(--elab-accent)" } }, "\u6DFB\u52A0")), bps.length === 0 && /* @__PURE__ */ react_default.createElement("div", { style: { padding: "8px", color: "var(--elab-fg-muted)", ...MONO } }, "\uFF08\u6682\u65E0\u65AD\u70B9\u3002\u7A84\u680F\u6CA1\u6709\u7F16\u8F91\u5668 gutter\uFF0C\u8BF7\u7528\u51FD\u6570/\u5730\u5740\u65AD\u70B9\uFF09"), bps.map((b) => /* @__PURE__ */ react_default.createElement("div", { key: b.id, style: ROW }, /* @__PURE__ */ react_default.createElement("span", { style: { color: b.enabled ? "var(--elab-status-fail)" : "var(--elab-fg-faint)" } }, "\u25CF"), /* @__PURE__ */ react_default.createElement("span", { style: { ...MONO, color: "var(--elab-fg-primary)" } }, b.location || b.id), b.condition !== "" && /* @__PURE__ */ react_default.createElement("span", { style: { color: "var(--elab-fg-muted)", ...MONO } }, `if ${b.condition}`), /* @__PURE__ */ react_default.createElement("span", { style: { marginLeft: "auto", color: "var(--elab-fg-muted)", ...MONO } }, `\xD7${b.hit_count}`), /* @__PURE__ */ react_default.createElement("button", { type: "button", onClick: () => void bpOp("toggle", b.id), style: BTN }, b.enabled ? "\u7981\u7528" : "\u542F\u7528"), /* @__PURE__ */ react_default.createElement("button", { type: "button", onClick: () => void bpOp("remove", b.id), style: BTN }, "\u5220\u9664"))), allowWrite && /* @__PURE__ */ react_default.createElement("div", { style: { padding: "4px 6px", color: "var(--elab-fg-muted)", fontSize: "var(--elab-fs-xs)" } }, "\u5F53\u524D\u4F1A\u8BDD\u4E3A\u4EBA\u7C7B\u6240\u6709\uFF1A\u53EF\u5199\u5185\u5B58/\u5BC4\u5B58\u5668\uFF08Agent \u5199\u53D7 allow_write \u4E0E confirm \u53CC\u91CD\u95F8\u95E8\u9650\u5236\uFF09\u3002")), tab === "watch" && snap !== null && /* @__PURE__ */ react_default.createElement("div", null, /* @__PURE__ */ react_default.createElement("div", { style: { display: "flex", gap: "4px", padding: "4px 6px" } }, /* @__PURE__ */ react_default.createElement(
+    "input",
+    {
+      value: evalExpr,
+      onChange: (e) => setEvalExpr(e.currentTarget.value),
+      onKeyDown: (e) => {
+        if (e.key === "Enter") void runEval();
+      },
+      placeholder: "\u6C42\u503C\uFF1A*p\u3001a.b[1].c\u3001(uint32_t*)p\u3001sizeof(buf)",
+      style: INPUT
+    }
+  ), /* @__PURE__ */ react_default.createElement("button", { type: "button", onClick: () => void runEval(), style: { ...BTN, color: "var(--elab-accent)" } }, "\u6C42\u503C")), evalErr !== "" ? /* @__PURE__ */ react_default.createElement("div", { style: { padding: "2px 8px", color: "var(--elab-status-fail)", ...MONO } }, evalErr) : evalRes !== null ? /* @__PURE__ */ react_default.createElement("div", { style: ROW }, /* @__PURE__ */ react_default.createElement("span", { style: { ...MONO, color: "var(--elab-fg-secondary)" } }, evalRes.expr), /* @__PURE__ */ react_default.createElement("span", { style: { marginLeft: "6px", ...MONO, color: "var(--elab-fg-muted)" } }, evalRes.type || "?"), /* @__PURE__ */ react_default.createElement("span", { style: { marginLeft: "auto", ...MONO, color: "var(--elab-fg-primary)" } }, evalRes.value), evalRes.hex !== "" && evalRes.hex !== evalRes.value && /* @__PURE__ */ react_default.createElement("span", { style: { marginLeft: "6px", ...MONO, color: "var(--elab-fg-muted)" } }, evalRes.hex)) : /* @__PURE__ */ react_default.createElement("div", { style: { padding: "2px 8px", color: "var(--elab-fg-muted)", fontSize: "var(--elab-fs-xs)" } }, "\u56DE\u8F66\u5373\u7B97\uFF0C\u4E0D\u5199\u5165\u76D1\u89C6\u5217\u8868"), /* @__PURE__ */ react_default.createElement("div", { style: { display: "flex", gap: "4px", padding: "4px 6px" } }, /* @__PURE__ */ react_default.createElement(
     "input",
     {
       value: watchExpr,
@@ -5510,7 +5583,7 @@ function SerialPane(props) {
       title: "\u628A\u56DE\u6EAF\u5730\u5740\u89E3\u6790\u6210\u51FD\u6570 / \u6587\u4EF6:\u884C\uFF08\u9700\u8981\u5DE5\u7A0B ELF\uFF09"
     },
     "\u7B26\u53F7\u5316"
-  ) : null), /* @__PURE__ */ react_default.createElement("div", { style: metaStyle }, it.line), it.backtrace.length > 0 ? /* @__PURE__ */ react_default.createElement("div", { style: metaStyle }, it.backtrace.join(" ")) : null, (symbols[it.seq] ?? []).map((sym) => /* @__PURE__ */ react_default.createElement("div", { style: metaStyle, key: sym.addr }, `${sym.addr} \u2192 ${sym.func ?? sym.note ?? "\u65E0\u6CD5\u89E3\u6790"}`, sym.file ? `\uFF08${sym.file}:${sym.line ?? "?"}\uFF09` : ""))))) : null, capActive !== true && cap?.truncated === true ? /* @__PURE__ */ react_default.createElement("div", { style: barWarn }, `\u5F55\u5236\u5DF2\u5230\u4E0A\u9650\u5E76\u505C\u6B62\uFF1A${String(cap?.path ?? "")}\uFF08${String(cap?.chunks ?? 0)} \u6279 / ${String(cap?.bytes ?? 0)} B\uFF09\u2014\u2014 \u8BC1\u636E\u6587\u4EF6\u5DF2\u4FDD\u7559\uFF0C\u53EF\u56DE\u653E`) : null, lossy > 0 ? /* @__PURE__ */ react_default.createElement("div", { style: barWarn }, `\u73AF\u5F62\u7F13\u51B2\u5DF2\u6324\u51FA\uFF1A\u884C \u2265${stream.gapLines} / \u6279\u6B21 \u2265${stream.gapChunks}\uFF08\u53EA\u62A5\u544A\u4E0D\u62B9\u5E73\uFF1B\u5B8C\u6574\u7559\u6863\u8BF7\u7528\u300C\u5BFC\u51FA\u300D\u6216\u95ED\u73AF monitor \u4E8B\u4EF6\uFF09`) : null, /* @__PURE__ */ react_default.createElement(
+  ) : null), /* @__PURE__ */ react_default.createElement("div", { style: metaStyle }, it.line), it.backtrace.length > 0 ? /* @__PURE__ */ react_default.createElement("div", { style: metaStyle }, it.backtrace.join(" ")) : null, (symbols[it.seq] ?? []).map((sym) => /* @__PURE__ */ react_default.createElement("div", { style: metaStyle, key: sym.addr }, `${sym.addr} \u2192 ${sym.func ?? sym.note ?? "\u65E0\u6CD5\u89E3\u6790"}`, sym.file ? `\uFF08${sym.file}:${sym.line ?? "?"}\uFF09` : ""))))) : null, capActive !== true && cap?.truncated === true ? /* @__PURE__ */ react_default.createElement("div", { style: barWarn }, `\u5F55\u5236\u5DF2\u5230\u4E0A\u9650\u5E76\u505C\u6B62\uFF1A${String(cap?.path ?? "")}\uFF08${String(cap?.chunks ?? 0)} \u6279 / ${String(cap?.bytes ?? 0)} B\uFF09\u2014\u2014 \u8BC1\u636E\u6587\u4EF6\u5DF2\u4FDD\u7559\uFF0C\u53EF\u56DE\u653E`) : null, lossy > 0 ? /* @__PURE__ */ react_default.createElement("div", { style: barWarn }, `\u73AF\u5F62\u7F13\u51B2\u5DF2\u6324\u51FA\uFF1A\u884C \u2265${stream.gapLines} / \u6279\u6B21 \u2265${stream.gapChunks} \u2014\u2014 \u8FD9\u662F\u9762\u677F\u8FD9\u8FB9\u53D6\u6570\u636E\u4E0D\u591F\u5FEB\uFF08\u6D88\u8D39\u7AEF\uFF09\uFF0C\u4E0D\u662F\u94FE\u8DEF\u9519\uFF1A\u7F29\u77ED\u4FDD\u7559\u7A97\u53E3\u6216\u52A0\u5FEB\u8F6E\u8BE2\uFF1B\u8981\u5168\u91CF\u7559\u6863\u8BF7\u7528\u300C\u5BFC\u51FA\u300D\u6216\u95ED\u73AF monitor \u4E8B\u4EF6\uFF08\u53EA\u62A5\u544A\u4E0D\u62B9\u5E73\uFF09`) : null, /* @__PURE__ */ react_default.createElement(
     "div",
     {
       ref: scrollRef,
@@ -5991,13 +6064,14 @@ function WaveChart(props) {
       ctx.lineWidth = 1.4;
       ctx.beginPath();
       let started = false;
-      for (let i = 0; i < values.length; i++) {
-        if (!Number.isFinite(values[i])) {
+      for (const i of decimateIndices(values, plotW)) {
+        const v = values[i];
+        if (!Number.isFinite(v)) {
           started = false;
           continue;
         }
         const x = xOf(i);
-        const y = valueToY(values[i], range.lo, range.hi, plotH, gain, offset) + plotTop;
+        const y = valueToY(v, range.lo, range.hi, plotH, gain, offset) + plotTop;
         if (!started) {
           ctx.moveTo(x, y);
           started = true;
@@ -6208,7 +6282,7 @@ function WaveChart(props) {
       onMouseUp: endDrag,
       onMouseLeave: () => endDrag()
     }
-  ), pa ? /* @__PURE__ */ react_default.createElement("div", { style: { display: "flex", flexDirection: "column", gap: "4px", paddingTop: "4px", borderTop: "1px dashed var(--elab-border)", fontSize: "var(--elab-fs-xs)", fontFamily: "var(--elab-font-mono)" } }, /* @__PURE__ */ react_default.createElement("div", { style: { display: "flex", flexWrap: "wrap", alignItems: "center", gap: "10px", color: "var(--elab-fg-secondary)" } }, /* @__PURE__ */ react_default.createElement("span", null, "A #", pa.index, pa.t_us !== void 0 ? ` \xB7 ${new Date(pa.t_us / 1e3).toISOString().slice(11, 23)}` : ""), pb ? /* @__PURE__ */ react_default.createElement(react_default.Fragment, null, /* @__PURE__ */ react_default.createElement("span", null, "B #", pb.index, pb.t_us !== void 0 ? ` \xB7 ${new Date(pb.t_us / 1e3).toISOString().slice(11, 23)}` : ""), /* @__PURE__ */ react_default.createElement("span", { style: { color: "var(--elab-fg-primary)", fontWeight: 600 } }, "\u0394\u5E27 ", delta?.d_frames ?? "\u2014", "\u3000\u0394t ", fmtDuration(delta?.dt_us ?? null))) : /* @__PURE__ */ react_default.createElement("span", { style: { color: "var(--elab-fg-faint)" } }, "Shift+\u70B9\u51FB\u8BBE\u7F6E B\uFF08\u5F53\u524D\u53EA\u6709 A\uFF09")), /* @__PURE__ */ react_default.createElement("table", { style: { width: "100%", borderCollapse: "collapse", fontSize: "var(--elab-fs-xs)", fontFamily: "var(--elab-font-mono)" } }, /* @__PURE__ */ react_default.createElement("thead", null, /* @__PURE__ */ react_default.createElement("tr", { style: { color: "var(--elab-fg-secondary)" } }, /* @__PURE__ */ react_default.createElement("th", { style: { textAlign: "left", padding: "2px 6px", borderBottom: "1px solid var(--elab-border)" } }, "\u901A\u9053"), /* @__PURE__ */ react_default.createElement("th", { style: { textAlign: "left", padding: "2px 6px", borderBottom: "1px solid var(--elab-border)" } }, "A"), pb ? /* @__PURE__ */ react_default.createElement("th", { style: { textAlign: "left", padding: "2px 6px", borderBottom: "1px solid var(--elab-border)" } }, "B") : null, pb ? /* @__PURE__ */ react_default.createElement("th", { style: { textAlign: "left", padding: "2px 6px", borderBottom: "1px solid var(--elab-border)" } }, "\u0394\u539F\u59CB") : null, /* @__PURE__ */ react_default.createElement("th", { style: { textAlign: "left", padding: "2px 6px", borderBottom: "1px solid var(--elab-border)" } }, pb ? "\u0394\u7F29\u653E" : "\u5355\u4F4D"))), /* @__PURE__ */ react_default.createElement("tbody", null, shownCh.map((ch, i) => /* @__PURE__ */ react_default.createElement("tr", { key: ch }, /* @__PURE__ */ react_default.createElement("td", { style: { padding: "2px 6px" } }, labelOf(ch)), /* @__PURE__ */ react_default.createElement("td", { style: { padding: "2px 6px" } }, fmtValue(pa.values[ch])), pb ? /* @__PURE__ */ react_default.createElement("td", { style: { padding: "2px 6px" } }, fmtValue(pb.values[ch])) : null, pb ? /* @__PURE__ */ react_default.createElement("td", { style: { padding: "2px 6px" } }, fmtValue(delta?.dy[i] ?? NaN)) : null, /* @__PURE__ */ react_default.createElement("td", { style: { padding: "2px 6px" } }, pb ? fmtValue(delta?.dy_scaled[i] ?? NaN) : unitOf(ch) || "\u2014"))))), /* @__PURE__ */ react_default.createElement("div", { style: { color: "var(--elab-fg-faint)" } }, shownTimes === null ? "\u5F53\u524D\u7A97\u53E3\u6CA1\u6709\u65F6\u95F4\u6E90\uFF08\u4F1A\u8BDD\u672A\u5F00\u6216\u672A\u542F\u7528\u5171\u4EAB\u89E3\u7801\uFF09\u2192 \u0394t \u663E\u793A \u2014\u3002" : "\u0394t \u7528 RX \u6279\u6B21\u65F6\u95F4\u6233\uFF08\u540C\u6279\u591A\u5E27\u65F6\u95F4\u76F8\u540C\uFF09\uFF0C\u7CBE\u5EA6\u53D7\u6279\u5927\u5C0F\u9650\u5236\u3002")) : null);
+  ), pa ? /* @__PURE__ */ react_default.createElement("div", { style: { display: "flex", flexDirection: "column", gap: "4px", paddingTop: "4px", borderTop: "1px dashed var(--elab-border)", fontSize: "var(--elab-fs-xs)", fontFamily: "var(--elab-font-mono)" } }, /* @__PURE__ */ react_default.createElement("div", { style: { display: "flex", flexWrap: "wrap", alignItems: "center", gap: "10px", color: "var(--elab-fg-secondary)" } }, /* @__PURE__ */ react_default.createElement("span", null, "A #", pa.index, pa.t_us !== void 0 ? ` \xB7 ${new Date(pa.t_us / 1e3).toISOString().slice(11, 23)}` : ""), pb ? /* @__PURE__ */ react_default.createElement(react_default.Fragment, null, /* @__PURE__ */ react_default.createElement("span", null, "B #", pb.index, pb.t_us !== void 0 ? ` \xB7 ${new Date(pb.t_us / 1e3).toISOString().slice(11, 23)}` : ""), /* @__PURE__ */ react_default.createElement("span", { style: { color: "var(--elab-fg-primary)", fontWeight: 600 } }, "\u0394\u5E27 ", delta?.d_frames ?? "\u2014", "\u3000\u0394t ", fmtDuration(delta?.dt_us ?? null), delta?.dt_us ? `\uFF08${fmtRate(delta.dt_us)}\uFF09` : "")) : /* @__PURE__ */ react_default.createElement("span", { style: { color: "var(--elab-fg-faint)" } }, "Shift+\u70B9\u51FB\u8BBE\u7F6E B\uFF08\u5F53\u524D\u53EA\u6709 A\uFF09")), /* @__PURE__ */ react_default.createElement("table", { style: { width: "100%", borderCollapse: "collapse", fontSize: "var(--elab-fs-xs)", fontFamily: "var(--elab-font-mono)" } }, /* @__PURE__ */ react_default.createElement("thead", null, /* @__PURE__ */ react_default.createElement("tr", { style: { color: "var(--elab-fg-secondary)" } }, /* @__PURE__ */ react_default.createElement("th", { style: { textAlign: "left", padding: "2px 6px", borderBottom: "1px solid var(--elab-border)" } }, "\u901A\u9053"), /* @__PURE__ */ react_default.createElement("th", { style: { textAlign: "left", padding: "2px 6px", borderBottom: "1px solid var(--elab-border)" } }, "A"), pb ? /* @__PURE__ */ react_default.createElement("th", { style: { textAlign: "left", padding: "2px 6px", borderBottom: "1px solid var(--elab-border)" } }, "B") : null, pb ? /* @__PURE__ */ react_default.createElement("th", { style: { textAlign: "left", padding: "2px 6px", borderBottom: "1px solid var(--elab-border)" } }, "\u0394\u539F\u59CB") : null, /* @__PURE__ */ react_default.createElement("th", { style: { textAlign: "left", padding: "2px 6px", borderBottom: "1px solid var(--elab-border)" } }, pb ? "\u0394\u7F29\u653E" : "\u5355\u4F4D"))), /* @__PURE__ */ react_default.createElement("tbody", null, shownCh.map((ch, i) => /* @__PURE__ */ react_default.createElement("tr", { key: ch }, /* @__PURE__ */ react_default.createElement("td", { style: { padding: "2px 6px" } }, labelOf(ch)), /* @__PURE__ */ react_default.createElement("td", { style: { padding: "2px 6px" } }, fmtValue(pa.values[ch])), pb ? /* @__PURE__ */ react_default.createElement("td", { style: { padding: "2px 6px" } }, fmtValue(pb.values[ch])) : null, pb ? /* @__PURE__ */ react_default.createElement("td", { style: { padding: "2px 6px" } }, fmtValue(delta?.dy[i] ?? NaN)) : null, /* @__PURE__ */ react_default.createElement("td", { style: { padding: "2px 6px" } }, pb ? fmtValue(delta?.dy_scaled[i] ?? NaN) : unitOf(ch) || "\u2014"))))), /* @__PURE__ */ react_default.createElement("div", { style: { color: "var(--elab-fg-faint)" } }, shownTimes === null ? "\u5F53\u524D\u7A97\u53E3\u6CA1\u6709\u65F6\u95F4\u6E90\uFF08\u4F1A\u8BDD\u672A\u5F00\u6216\u672A\u542F\u7528\u5171\u4EAB\u89E3\u7801\uFF09\u2192 \u0394t \u663E\u793A \u2014\u3002" : "\u0394t \u7528 RX \u6279\u6B21\u65F6\u95F4\u6233\uFF08\u540C\u6279\u591A\u5E27\u65F6\u95F4\u76F8\u540C\uFF09\uFF0C\u7CBE\u5EA6\u53D7\u6279\u5927\u5C0F\u9650\u5236\u3002")) : null);
 }
 
 // src/adapters/dsh-web/ModbusPane.tsx
