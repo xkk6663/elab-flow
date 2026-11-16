@@ -56,3 +56,16 @@ site/tut-assets/
 site/data/
 # 站点宣传片（17MB 媒体文件，只上 gh-pages，不进 main）
 site/assets/video/
+
+# 宣传片制作工作区：多版本草稿 + 大媒体，成片定稿后再单独归档
+# （成品视频与 site/assets/video/ 同策略：只上 gh-pages）
+docs/promo/
+
+# 指向仓库外本机绝对路径的临时接入文件（换台机器即失效）
+# 仓库内工程的接入文件请写成 ${ELAB_ROOT}/examples/... 形式
+projects/demo-fw.yaml
+projects/demo_fw.yaml
+projects/elab_stm32.yaml
+
+# 外部工具生成的分享包（HTML 快照 + 媒体副本，可随时重新生成）
+.trae-html-share-packages/
