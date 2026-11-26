@@ -24,7 +24,7 @@
 | [技术方案_驾驶舱UI共享层迁移](design/技术方案_驾驶舱UI共享层迁移.md) | WebUI 与 DSH 面板的逻辑层 + 面板共享方案，含未来自研 harness 双宿主规划（待评审，未动代码） |
 | [ELAB_跨平台CI工作流架构设计](design/ELAB_跨平台CI工作流架构设计.md) | 跨平台 CI 工作流与矩阵设计 |
 | [ICD_cockpit_events](design/ICD_cockpit_events.md) | 事件契约：topic 全集、SSE 帧格式、兼容承诺 |
-| [设计约束](design/设计约束.md) | C1–C36 硬约束，每条附「为什么」与事故来源 |
+| [设计约束](design/设计约束.md) | C1–C40 硬约束，每条附「为什么」与事故来源 |
 | [技术方案_ESP32接入与工具链解耦](design/技术方案_ESP32接入与工具链解耦.md) | ESP32/ESP-IDF 首次接入记录（A 方案内联 `tools:`）；当前主路径已迁移到 Provider，内联写法仅作 `--no-provider` 兜底 |
 | [技术方案_Provider工具链架构](design/技术方案_Provider工具链架构.md) | 默认链/外带链同构的 Provider 架构契约：manifest、绑定优先级、缺步骤不回退、市场分发、`ctx.provide()` 边界（P1/P2 已实现，ESP32 实机闭环通过；P3 外带 GDB 搁置） |
 | [技术方案_调试面板复刻cortex-debug](design/技术方案_调试面板复刻cortex-debug.md) | 调试工作区 P0–P3：断点/单步、调用栈、变量、寄存器、内存、外设、RTOS 栈水位与审计 |
@@ -45,6 +45,12 @@
 | [可行性研究_社区插件市场与芯片适配包](reports/可行性研究_社区插件市场与芯片适配包.md) | 零服务器社区市场与芯片适配包可行性 |
 | [性能基准_串口帧解码_2026-11-05](reports/性能基准_串口帧解码_2026-11-05.md) | P3.3 解码基准：64B 档 p95 0.6 ms、吞吐 ≥192 KB/s；含门槛对照与后续优化顺序 |
 | [健壮性盘点_2026-11-05](reports/健壮性盘点_2026-11-05.md) | 收尾前全仓健壮性盘点：11 条问题分级 + 实测取证（P0 `list_runs` 全量重放等）；全部条目已处置，含逐条结果 |
+| [调研_MICU-OmniProbe可借鉴点_2026-11-26](reports/调研_MICU-OmniProbe可借鉴点_2026-11-26.md) | 竞品源码调研（Rust/Tauri 五合一调试器）：能力对照表 + P0/P1/P2 借鉴清单（CMSIS-Pack 导入、`SetupComm` 扩队列、扫描报告版本化）+ 无 LICENSE 的合规红线 |
+| [干跑验证报告_CMSISPack导入](reports/干跑验证报告_CMSISPack导入.md) | `elab pkg import-cmsis` 干跑：三个真实 ST DFP pack（298 台设备）解析结果、与手写 YAML 逐值交叉核对、Zip Slip / 审计 / 陈旧检测验证、刻意不做的五项 |
+| [验收_RTT通道_2026-11-26](reports/验收_RTT通道_2026-11-26.md) | RTT v1：两版 openocd 的二进制取证（`SEGGER RTT` 0 次 vs 1 次）、ELF 与 `nm` 交叉核对 581 条 0 未命中、41 例协议测试、CLI 实录、C38 逐条对照 + 5 条"未上板"限制 |
+| [干跑验证报告_P1P2_2026-11-26](reports/干跑验证报告_P1P2_2026-11-26.md) | P1 `elab xfer`（XMODEM/YMODEM）19 例端到端 + P2 写接口闸门逐项状态码、写权限凭据/撤销、`capabilities.limits`；含"没有真板"的如实边界 |
+| [验收_YMODEM真板OTA与RTT通道_2026-11-26](reports/验收_YMODEM真板OTA与RTT通道_2026-11-26.md) | 真板 YMODEM OTA 闭环（43.3 KB / 44 包 / 8.5 s，回读 `cmp` 一致 + bank/状态字 CRC 复算）+ 期间 6 个真缺陷的根因与修法 + `transport=rtt` 接进 serialmon 全链路 + 真板 RTT"宿主侧已通、固件侧缺 `_SEGGER_RTT`"的分开取证 |
+| [验收_竞品遗留四项_2026-11-26](reports/验收_竞品遗留四项_2026-11-26.md) | cockpit xfer 入口（二进制 body + 临时文件 + 三重互斥，真板 49 包 / 逐字节一致）、write_grant 前端展示、B6 时钟对齐（min-RTT + 如实报误差）、B7 字段位图；全量 864 tests |
 
 ## releases/ —— GitHub Release 发布说明
 
@@ -66,6 +72,7 @@
 | [07-串口面板使用](tutorials/07-串口面板使用.md) | **串口面板上手**（实机 F103 + ESP32）：发送/历史/定时 → 四视图 → 波形多面板 → 断线重连 / 日志诊断 / 帧协议 / TCP-UDP；§5.6 为帧协议 P0/P1（位域/变长/多 ID/模板/组帧）实机演示；§5.7.9 为 **Agent 自学按钮实操**（粘样本 → 学习 → 复核 → 直播解码，实拍截图） |
 | [08-串口压力测试报告_STM32F411CEU6](tutorials/08-串口压力测试报告_STM32F411CEU6.md) | **串口压力测试报告**（实机 F411）：高压收发下的丢包/挤出/时序统计与结论 |
 | [09-协议上手_Modbus](tutorials/09-协议上手_Modbus.md) | **Modbus RTU 上手**（实机 F411）：面板怎么用（点表/轮询/单次读写/事务流水/诊断卡）→ 帧解剖与 CRC → **循环 DMA + HT/TC 接收**（为什么不上硬件 DBM）→ 20ms 静默定界的由来 → TX 软件乒乓与连发夹具 → 排错手册与延迟账本；含 7 张 WebUI 实机截图 + 3 张 DSH 窄栏实拍与验收数据 |
+| [10-固件侧RTT与OTA优化上手_STM32F411CEU6](tutorials/10-固件侧RTT与OTA优化上手_STM32F411CEU6.md) | **固件侧 RTT + OTA 优化上手**（实机 F411）：RTT 内存布局与 boot→APP 连续日志 → `rtt send` 双向命令 → 邮筒触发 60s 长等待 → YMODEM 全链路与回读校验 → 驾驶舱 `transport=rtt` 日志/波形实机截图 → 三个事故复盘（截断/命令重放/read(n) 语义）+ 吞吐与提速数据；含 4 张驾驶舱实机截图、7 张 SVG 图解、6 张 CLI 实录 |
 
 ## requirements/ —— 需求对照
 

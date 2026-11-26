@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 470" font-family="'Microsoft YaHei','PingFang SC',sans-serif">
+  <defs>
+    <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#64748b"/>
+    </marker>
+  </defs>
+  <style>
+    .t{fill:#1f2937;font-size:13px}
+    .tt{fill:#0f172a;font-size:16px;font-weight:bold}
+    .addr{fill:#64748b;font-size:12px;font-family:Consolas,monospace}
+    .note{fill:#475569;font-size:11.5px}
+    .small{fill:#64748b;font-size:11px}
+  </style>
+  <rect width="680" height="470" fill="#ffffff"/>
+  <text x="24" y="30" class="tt">RAM 尾部 4 KB：固定地址的 RTT 控制块（0x2001F000）</text>
+  <text x="24" y="52" class="small">三份 .ld 把 RAM 128K → 124K，尾部 4K 留给 RTT；boot 与 APP 用同一地址 → 主机不必重定位</text>
+
+  <!-- 内存条 -->
+  <g transform="translate(150,74)">
+    <rect x="0" y="0"    width="240" height="44" fill="#dbeafe" stroke="#2563eb" rx="3"/>
+    <rect x="0" y="46"   width="240" height="22" fill="#f1f5f9" stroke="#cbd5e1" rx="3"/>
+    <rect x="0" y="70"   width="240" height="72" fill="#dcfce7" stroke="#16a34a" rx="3"/>
+    <rect x="0" y="144"  width="240" height="60" fill="#fef9c3" stroke="#ca8a04" rx="3"/>
+    <rect x="0" y="206"  width="240" height="34" fill="#fee2e2" stroke="#dc2626" rx="3"/>
+    <rect x="0" y="242"  width="240" height="26" fill="#f1f5f9" stroke="#cbd5e1" rx="3"/>
+    <rect x="0" y="270"  width="240" height="34" fill="#ede9fe" stroke="#7c3aed" rx="3"/>
+
+    <text x="120" y="18" text-anchor="middle" class="t" font-weight="bold">控制块（96 B）</text>
+    <text x="120" y="35" text-anchor="middle" class="small">acID + 2 up + 1 down 描述符</text>
+    <text x="120" y="61" text-anchor="middle" class="t">名字串（log / evt / cmd）</text>
+    <text x="120" y="90" text-anchor="middle" class="t" font-weight="bold">up[0] log</text>
+    <text x="120" y="107" text-anchor="middle" class="small">2048 B · [alive] / printf 镜像</text>
+    <text x="120" y="124" text-anchor="middle" class="small">写=固件 读=主机</text>
+    <text x="120" y="166" text-anchor="middle" class="t" font-weight="bold">up[1] evt</text>
+    <text x="120" y="183" text-anchor="middle" class="small">1024 B · 100Hz 波形（满则丢新）</text>
+    <text x="120" y="200" text-anchor="middle" class="small">写=固件 读=主机</text>
+    <text x="120" y="222" text-anchor="middle" class="t" font-weight="bold">down[0] cmd</text>
+    <text x="120" y="239" text-anchor="middle" class="small">256 B · 主机写命令 / 固件消费</text>
+    <text x="120" y="259" text-anchor="middle" class="t">RTTSTAT 统计（16 B）</text>
+    <text x="120" y="284" text-anchor="middle" class="t" font-weight="bold">启动邮筒 BOOT / YMOD</text>
+    <text x="120" y="300" text-anchor="middle" class="small">0x2001FFF0 · 8 B</text>
+  </g>
+
+  <!-- 地址标尺 -->
+  <g>
+    <line x1="128" y1="74" x2="128" y2="378" stroke="#94a3b8" stroke-width="1.2" marker-start="url(#ar)"/>
+    <text x="122" y="80" text-anchor="end" class="addr">+0x000</text>
+    <text x="122" y="124" text-anchor="end" class="addr">+0x0A0</text>
+    <text x="122" y="148" text-anchor="end" class="addr">+0x100</text>
+    <text x="122" y="220" text-anchor="end" class="addr">+0x900</text>
+    <text x="122" y="282" text-anchor="end" class="addr">+0xD00</text>
+    <text x="122" y="318" text-anchor="end" class="addr">+0xE00</text>
+    <text x="122" y="358" text-anchor="end" class="addr">+0xFF0</text>
+    <text x="270" y="392" text-anchor="start" class="addr">→ 0x2001FFFF</text>
+  </g>
+
+  <!-- 右侧注释 -->
+  <g class="note">
+    <line x1="394" y1="96" x2="428" y2="96" stroke="#94a3b8" marker-end="url(#ar)"/>
+    <text x="436" y="100">链接脚本直接赋值 _SEGGER_RTT：</text>
+    <text x="436" y="117">PROVIDE 只在被引用时进符号表，</text>
+    <text x="436" y="134">控制块无 C 引用 → 符号会消失（C38n）</text>
+
+    <line x1="394" y1="238" x2="428" y2="238" stroke="#94a3b8" marker-end="url(#ar)"/>
+    <text x="436" y="235">主机先问 in_waiting 再读：</text>
+    <text x="436" y="252">YMODEM 等 1 字节 ACK 时</text>
+    <text x="436" y="269">不再被 read(n) 罚满超时（C40k）</text>
+
+    <line x1="394" y1="322" x2="428" y2="322" stroke="#94a3b8" marker-end="url(#ar)"/>
+    <text x="436" y="319">init_count / log_ovf / evt_ovf</text>
+    <text x="436" y="336">可以随时读出来当体检指标</text>
+
+    <line x1="394" y1="366" x2="428" y2="366" stroke="#94a3b8" marker-end="url(#ar)"/>
+    <text x="436" y="363">APP 写 BOOT+YMOD 再复位，</text>
+    <text x="436" y="380">boot 读到就进 60s YMODEM 长等待</text>
+    <text x="436" y="397">—— 不用跟 2s 窗口赛跑（C40n）</text>
+  </g>
+
+  <text x="24" y="430" class="small">通道单写者规则：up 固件写 WrOff / 主机写 RdOff；down 反之。永远留一个空字节区分满/空。</text>
+  <text x="24" y="450" class="small">真板验收：rtt find 走 ELF 符号定位成功，boot→APP 日志在主机侧连续不断线。</text>
+</svg>

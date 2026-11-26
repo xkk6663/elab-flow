@@ -38,6 +38,15 @@ _USB_MARKERS = ("USBSER", "VCP", "CDC", "USB")
 # 去重时按可信度保留：usb > other > bluetooth。
 _KIND_RANK = {"usb": 0, "other": 1, "bluetooth": 2}
 
+# ── Windows 串口驱动的 OS 级队列（SetupComm）──────────────────────
+# 默认 RX 只有 4 KB：921600 baud 下只要调度抖动几十毫秒，驱动缓冲就溢出，
+# 字节在 ReadFile 之前已经被扔掉 —— 应用层再怎么优化读循环都救不回来。
+# 扩到 64 KB 相当于 ~700 ms 的抖动余量（实测值来自 MICU-OmniProbe 的
+# serial/local.rs 同款改法；它用 WinAPI SetupComm，我们用 ctypes 走同一个 API）。
+# ★ TX 只给 8 KB：我们不是流式发送方，写路径本来就分块 + 超时可控。
+RX_QUEUE_BYTES = 65536
+TX_QUEUE_BYTES = 8192
+
 
 def _kind_rank(kind: str) -> int:
     return _KIND_RANK.get(kind, 1)
@@ -106,6 +115,9 @@ def _win32():
         k32.SetCommTimeouts.restype = wintypes.BOOL
         k32.PurgeComm.argtypes = [wintypes.HANDLE, wintypes.DWORD]
         k32.PurgeComm.restype = wintypes.BOOL
+        # OS 级收发队列：默认 4 KB，高波特率下会溢出（见 RX_QUEUE_BYTES）。
+        k32.SetupComm.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD]
+        k32.SetupComm.restype = wintypes.BOOL
         k32.EscapeCommFunction.argtypes = [wintypes.HANDLE, wintypes.DWORD]
         k32.EscapeCommFunction.restype = wintypes.BOOL
         k32.CloseHandle.argtypes = [wintypes.HANDLE]
@@ -595,6 +607,8 @@ class SerialIO:
         self.backend = ""
         self._h = None
         self._ser = None
+        #: 实际扩到的 OS RX 队列字节数；0 = 未扩（非 Windows / 驱动不支持 / 取不到句柄）
+        self.rx_queue = 0
 
     def __enter__(self):
         self.open()
@@ -627,6 +641,8 @@ class SerialIO:
                     self.port, self.baud, timeout=0.2, write_timeout=wt,
                     **self.line.pyserial_kwargs())
             self.backend = "pyserial"
+            # pyserial 不暴露 SetupComm；尽力从私有句柄上补一刀（见方法注释）
+            self.rx_queue = self._tune_pyserial_queue(self._ser)
             return
         env, err = _win32()
         if env is None:
@@ -672,8 +688,35 @@ class SerialIO:
             k32.CloseHandle(h)
             raise OSError(f"SetCommTimeouts 失败，GetLastError={ctypes.get_last_error()}")
         k32.PurgeComm(h, 0x0008 | 0x0004)   # PURGE_TXCLEAR | PURGE_RXCLEAR
+        # ★ 队列要在**第一次读之前**扩：晚于 ReadFile 就只是给下个进程铺路。
+        #   失败不阻断 —— 蓝牙 SPP 等虚拟口驱动不一定实现 SetupComm，
+        #   此时退回默认 4 KB（如实记 0，doctor / 日志能看出"这台机器没扩成"）。
+        self.rx_queue = (RX_QUEUE_BYTES
+                         if k32.SetupComm(h, RX_QUEUE_BYTES, TX_QUEUE_BYTES) else 0)
         self._h = h
         self.backend = "ctypes"
+
+    def _tune_pyserial_queue(self, ser) -> int:
+        """给 pyserial 打开的口尽力扩一次 OS RX 队列。
+
+        pyserial 没有公开 API；句柄在两个私有位置（3.5 的 serialwin32 是
+        ``_port_handle``，更早/其它实现挂在 ``_port._handle``）。取不到就返回 0
+        —— **这不是错误**，只是这条路径享受不到扩容，读线程仍按原逻辑工作。
+        非 Windows 上 ``_win32()`` 直接返回 None，自然跳过。
+        """
+        h = getattr(ser, "_port_handle", None)
+        if h is None:
+            h = getattr(getattr(ser, "_port", None), "_handle", None)
+        if h is None:
+            return 0
+        env, _err = _win32()
+        if env is None:
+            return 0
+        _ctypes, _wintypes, k32, _winreg = env
+        try:
+            return RX_QUEUE_BYTES if k32.SetupComm(h, RX_QUEUE_BYTES, TX_QUEUE_BYTES) else 0
+        except Exception:            # noqa: BLE001 —— 私有属性形态不对就当没有这能力
+            return 0
 
     @property
     def in_waiting(self) -> int | None:

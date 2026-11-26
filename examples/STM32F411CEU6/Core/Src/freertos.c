@@ -33,6 +33,7 @@
 #include "KEY.h"
 #include "math.h"           /* elab 波形演示：sinf 产生正弦（FireWater 输出） */
 #include <string.h>         /* strncmp / memcmp —— echo 任务里仅头部比较 */
+#include "elab_rtt.h"       /* 固件侧 RTT：printf 镜像 / 波形事件 / 命令下行 */
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -177,6 +178,15 @@ void StartDefaultTask(void *argument)
     /* OTA 触发标志消费：'!'×5 → 业务停机回调(未注册=空) → READY → 2s → 复位 */
     OtaAppHook_HandleTrigger();
 
+    /* ── RTT 下行命令消费 ──────────────────────────────────────────
+       拆成 10×100ms：心跳仍每秒一次，但 `elab rtt send "stat"` 的回包
+       不会拖到 1 秒才出现（面板与命令行都等不了那么久）。
+       Poll 内部只用一次 PRIMASK 临界区 + O(1) 拷贝，2048B 栈足够。 */
+    for (int slice = 0; slice < 10; slice++) {
+      (void)ElabRtt_Poll();
+      osDelay(100);
+    }
+
 	HAL_GPIO_TogglePin(LED_GPIO_Port, LED_Pin);
 	//printf("LEDTogglePin\r\n");
 	/* elab monitor 存活判据：^\[(boot|alive)\]（projects/f411.yaml monitor.close_on） */
@@ -186,7 +196,7 @@ void StartDefaultTask(void *argument)
     if (++alive_ticks == 3) {
         OTA_Confirm();
     }
-    osDelay(1000);
+    /* 周期由上面的 10×100ms 切片承担，这里不再额外延时 */
   }
   /* USER CODE END StartDefaultTask */
 }
@@ -229,6 +239,70 @@ void StartTask02(void *argument)
 
 /* Private application code --------------------------------------------------*/
 /* USER CODE BEGIN Application */
+/* ══════════════════════════════════════════════════════════════════
+ * RTT 业务钩子（components/rtt 的弱符号在这里落地）
+ *
+ * 意义：不开 IDE、不占串口，一条 `elab rtt send "..."` 就能让板子做动作 ——
+ * 现场排障时"点一下 led、看一眼统计、直接复位"比连 J-Link 快得多。
+ * ══════════════════════════════════════════════════════════════════ */
+int ElabRtt_Reset(void)
+{
+  /* 先把话说完再复位：否则 `send reset` 之后日志断在上一行，
+     人会以为命令没被处理。 */
+  (void)ElabRtt_WriteStr(ELAB_RTT_UP_LOG, "[app] reset by RTT command\r\n");
+  HAL_Delay(20);                    /* 留一点时间让主机把尾包读走 */
+  NVIC_SystemReset();
+  return 1;                         /* 不可达 */
+}
+
+uint32_t ElabRtt_UptimeMs(void)
+{
+  return HAL_GetTick();
+}
+
+int ElabRtt_OnCommand(const char *line)
+{
+  if (strcmp(line, "ota") == 0) {
+    /* ★ RTT 触发的 OTA 入口：写一个 RAM 邮筒再复位，boot 起来读到它就
+       直接进 YMODEM 长等待（窗口时长由 boot 自己的 OTA_BOOT_YMODEM_WAIT_MS
+       决定，当前 60s）。这样"启动发送"和"板子进接收态"不再是一场跟 2 秒
+       窗口的赛跑 —— 人手永远抢不过 2 秒。提示语里**不写死秒数**：那是 boot
+       的决定，两边各写一份数字，改一处就会有一边在骗人。 */
+    ElabRtt_WriteStr(ELAB_RTT_UP_LOG,
+                     "[app] reboot to bootloader; YMODEM long listen\r\n");
+    ElabRtt_RequestBoot(ELAB_RTT_MB_YMODEM);
+    HAL_Delay(30);                     /* 让主机把这一行读走 */
+    NVIC_SystemReset();
+    return 1;                          /* 不可达 */
+  }
+  if (strcmp(line, "led on") == 0 || strcmp(line, "led 1") == 0) {
+    HAL_GPIO_WritePin(LED_GPIO_Port, LED_Pin, GPIO_PIN_RESET);   /* 低有效 */
+    ElabRtt_WriteStr(ELAB_RTT_UP_LOG, "[app] led=on\r\n");
+    return 1;
+  }
+  if (strcmp(line, "led off") == 0 || strcmp(line, "led 0") == 0) {
+    HAL_GPIO_WritePin(LED_GPIO_Port, LED_Pin, GPIO_PIN_SET);
+    ElabRtt_WriteStr(ELAB_RTT_UP_LOG, "[app] led=off\r\n");
+    return 1;
+  }
+  if (strcmp(line, "info") == 0) {
+    /* up_ms 给主机做时钟对齐（B6，min-RTT 中点配对）：响应到达时刻 ≈ 往返
+       中点，host 记 t1/t2 就能解出 host↔fw 偏移与误差（services/elab/clocksync.py） */
+    ElabRtt_Printf(ELAB_RTT_UP_LOG,
+                   "[info] app=411 fw=0.2.0 build=%s %s up_ms=%lu\r\n",
+                   __DATE__, __TIME__, (unsigned long)ElabRtt_UptimeMs());
+    /* 把控制块自己的地形也报出来：主机读错地址时这一行能立刻定位 */
+    ElabRtt_Printf(ELAB_RTT_UP_LOG,
+                   "[info] rtt cb=0x%08lX log=%luB evt=%luB cmd=%luB\r\n",
+                   (unsigned long)ELAB_RTT_BASE,
+                   (unsigned long)ELAB_RTT_UP0_SZ,
+                   (unsigned long)ELAB_RTT_UP1_SZ,
+                   (unsigned long)ELAB_RTT_DN0_SZ);
+    return 1;
+  }
+  return 0;
+}
+
 /* ── echo 任务辅助（小缓冲逐字节，不走 printf） ── */
 static void echo_emit(const char *s) {
   while (*s) fputc((unsigned char)*s++, stdout);
@@ -316,6 +390,13 @@ int fputc(int ch, FILE *stream)
   */
 int __io_putchar(int ch)
 {
+  /* ★ RTT 镜像放在这里而不是 fputc：printf 最终都走 __io_putchar，
+     而波形/echo 走的是裸 fputc（它们的字节不该混进 log 通道）。
+     逐字节写环形缓冲是 O(1) 且有界（满了丢），不会把 512B 栈的任务拖崩。 */
+  {
+    char c = (char)ch;
+    (void)ElabRtt_Write(ELAB_RTT_UP_LOG, &c, 1u);
+  }
   fputc(ch, stdout);
   return ch;
 }
@@ -346,6 +427,10 @@ static void wave_emit_sine2(float v1, float v2)
   }
   buf[n++] = '\r';
   buf[n++] = '\n';
+  /* ★ 同一行同时进两处：串口（给人看波形面板的既有路子）与 RTT evt 通道
+     （给 `serialmon transport=rtt` 用，不占串口带宽）。
+     只做 memcpy + 一次指针发布，512B 栈的 myUSART 任务也扛得住。 */
+  (void)ElabRtt_Write(ELAB_RTT_UP_EVT, buf, (uint32_t)n);
   for (int i = 0; i < n; i++) {
     fputc(buf[i], stdout);
   }

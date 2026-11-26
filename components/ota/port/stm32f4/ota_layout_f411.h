@@ -14,9 +14,11 @@
  */
 
 /* ── Flash Layout ───────────────────────────────────
- * ★ 单源化（方案 A/M1）：chips/*.yaml 声明了 ota_layout 节时，构建期生成的
+ * ★ 单源化（方案 A/M1）：chips 包内 *.yaml 声明了 ota_layout 节时，构建期生成的
  *   ota_layout_gen.h 会经 -include 先于本文件定义同名宏（生成的值赢）。
- *   本头文件的值退化为【缺省兜底】——保证无 inject / 老工程场景独立可用。 */
+ *   本头文件的值退化为【缺省兜底】——保证无 inject / 老工程场景独立可用。
+ *   （注释里别写 "chips/<星>.yaml" 的字面形式：'/' 紧跟 '*' 会触发
+ *    -Wcomment，而这个头被每个翻译单元包含 → 一屏构建告警。） */
 #ifndef FLASH_BASE_ADDR
 #define FLASH_BASE_ADDR         0x08000000
 #endif

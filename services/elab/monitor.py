@@ -312,7 +312,9 @@ def run(cfg: Config, name: str, *, port: str = "", seconds: float = 0.0,
             with tp.open(target) as s:
                 opened = True
                 log(f"[monitor] 已打开 {target.label}@{target.baud} {target.line.text}"
-                    f"（backend={s.backend}），开始收行…")
+                    f"（backend={s.backend}"
+                    f"{f'，OS RX 队列 {s.rx_queue // 1024}K' if getattr(s, 'rx_queue', 0) else ''}），"
+                    f"开始收行…")
                 if on_open is not None:
                     on_open(target.label, target.baud, s.backend, v.layer)
                 t0 = time.time()

@@ -38,6 +38,7 @@ import type {
   SerialMonitorTail,
   SerialPreviewResult,
   SerialSymbolResult,
+  SerialXferResult,
   SerialWidget,
   SerialWidgetRunResult,
   SerialWidgetsDoc,
@@ -60,6 +61,7 @@ import type {
   DebugStackResponse,
   DebugVariablesResponse,
   DebugWatchResponse,
+  DebugWriteGrantResponse,
   DebugWriteResponse,
 } from '../../domain/debug.ts'
 
@@ -255,6 +257,35 @@ export const elabApi = {
       ...opts,
       dry_run: true,
     }),
+  /**
+   * XMODEM/YMODEM 传文件：body 直接是二进制，不走 JSON/base64。
+   * ★ 文件名放 header 而不是 query —— 中文/空格文件名在 query 里会被多层转义，
+   *   服务端还要防目录穿越；header 由同一套 C39a 闸门校验 Origin。
+   */
+  serialXfer: (opts: {
+    project: string
+    file: Blob
+    name: string
+    proto?: string
+    port?: string
+    baud?: number
+    sessionId?: string
+  }) => {
+    const q = new URLSearchParams({ project: opts.project })
+    if (opts.port) q.set('port', opts.port)
+    if (opts.baud) q.set('baud', String(opts.baud))
+    return request<SerialXferResult>(
+      withSession(`/elab/api/serial/xfer?${q.toString()}`, opts.sessionId), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-Elab-File': opts.name,
+          'X-Elab-Proto': opts.proto || 'ymodem',
+        },
+        body: opts.file,
+      },
+    )
+  },
   /** 发送框定时发送：瞬态任务（不落盘），与组件共用任务引擎。 */
   serialLoop: (opts: {
     project: string
@@ -821,6 +852,25 @@ export const elabApi = {
         ...(opts.name !== undefined ? { name: opts.name } : {}),
         value: opts.value,
         confirm: opts.confirm === true,
+        ...(opts.debugSession !== undefined && opts.debugSession !== ''
+          ? { debug_session: opts.debugSession }
+          : {}),
+      },
+      opts.agent === true ? { 'x-elab-actor': 'agent' } : undefined,
+    ),
+  /** 显式授予 / 撤销写权限（授予只认人类；撤销立即生效并留审计）。 */
+  debugWriteGrant: (opts: {
+    allow: boolean
+    reason?: string
+    agent?: boolean
+    sessionId?: string
+    debugSession?: string
+  }) =>
+    post<DebugWriteGrantResponse>(
+      withSession('/elab/api/debug/write-grant', opts.sessionId),
+      {
+        allow: opts.allow === true,
+        reason: opts.reason ?? '',
         ...(opts.debugSession !== undefined && opts.debugSession !== ''
           ? { debug_session: opts.debugSession }
           : {}),

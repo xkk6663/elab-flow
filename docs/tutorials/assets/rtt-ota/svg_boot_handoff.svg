@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 330" font-family="'Microsoft YaHei','PingFang SC',sans-serif">
+  <defs>
+    <marker id="ar3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"/>
+  </defs>
+  <style>
+    .t{fill:#1f2937;font-size:13px}
+    .tt{fill:#0f172a;font-size:16px;font-weight:bold}
+    .b{fill:#1f2937;font-size:12.5px;font-weight:bold}
+    .s{fill:#475569;font-size:11.5px}
+    .mono{font-family:Consolas,monospace;font-size:11px}
+  </style>
+  <rect width="680" height="330" fill="#ffffff"/>
+  <text x="24" y="30" class="tt">为什么 boot → APP 的日志在主机侧是连续的</text>
+  <text x="24" y="50" class="s">控制块地址固定 + Init 幂等（沿用已有 WrOff/RdOff）= 复位不断线。主机只需要从头到尾盯着同一块 RAM。</text>
+
+  <!-- 时间轴 -->
+  <line x1="40" y1="250" x2="640" y2="250" stroke="#94a3b8" stroke-width="1.5"/>
+  <g font-family="Consolas,monospace" font-size="11px" fill="#64748b" text-anchor="middle">
+    <text x="90"  y="270">t0 上电</text><text x="260" y="270">t1 复位(跳APP)</text><text x="470" y="270">t2 APP 运行</text>
+  </g>
+
+  <!-- boot 段 -->
+  <rect x="60" y="90" width="150" height="120" fill="#dbeafe" stroke="#2563eb" rx="4"/>
+  <text x="135" y="112" text-anchor="middle" class="b" fill="#1e40af">boot（32K 分区）</text>
+  <text x="135" y="132" text-anchor="middle" class="s">ElabRtt_Init() 第一句</text>
+  <text x="135" y="150" text-anchor="middle" class="s">RAM 冷启动：新建控制块</text>
+  <text x="135" y="172" text-anchor="middle" class="mono">[boot] ---- init log begin ----</text>
+  <text x="135" y="190" text-anchor="middle" class="mono">=== Bootloader Ready ===</text>
+
+  <!-- APP 段 -->
+  <rect x="260" y="90" width="170" height="120" fill="#dcfce7" stroke="#16a34a" rx="4"/>
+  <text x="345" y="112" text-anchor="middle" class="b" fill="#14532d">APP（448K 分区）</text>
+  <text x="345" y="132" text-anchor="middle" class="s">ElabRtt_Init() 幂等：</text>
+  <text x="345" y="150" text-anchor="middle" class="s">同构控制块 → 沿用 WrOff/RdOff</text>
+  <text x="345" y="176" text-anchor="middle" class="mono">No upgrade request, jumping…</text>
+  <text x="345" y="194" text-anchor="middle" class="mono">[alive] tick=2006</text>
+
+  <!-- 主机 -->
+  <rect x="480" y="90" width="160" height="120" fill="#fffbeb" stroke="#d97706" rx="4"/>
+  <text x="560" y="112" text-anchor="middle" class="b" fill="#92400e">主机（elab rtt tail）</text>
+  <text x="560" y="134" text-anchor="middle" class="s">ELF 符号定位 0x2001F000</text>
+  <text x="560" y="154" text-anchor="middle" class="s">停核轮询读 up[0]</text>
+  <text x="560" y="176" text-anchor="middle" class="s">读到的两段日志</text>
+  <text x="560" y="194" text-anchor="middle" class="s">中间不断线</text>
+
+  <line x1="210" y1="150" x2="256" y2="150" stroke="#16a34a" stroke-width="2" marker-end="url(#ar3)"/>
+  <text x="233" y="142" text-anchor="middle" class="s">同一地址</text>
+  <line x1="430" y1="150" x2="476" y2="150" stroke="#d97706" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#ar3)"/>
+  <text x="453" y="142" text-anchor="middle" class="s">SWD 读 RAM</text>
+
+  <text x="24" y="300" class="s">取证：tail 输出里 "jumping to APP..." 紧跟 "[alive] tick=2006"，两段来自同一缓冲 → 控制块确实被沿用而不是重建。</text>
+</svg>

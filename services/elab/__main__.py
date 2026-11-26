@@ -16,7 +16,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import sys
+import threading
+import time
 from pathlib import Path
 
 from . import __version__
@@ -25,12 +28,15 @@ from . import adapt as adapt_mod, builder, ci as ci_mod, doctor as doctor_mod, f
 from . import market as market_mod
 from . import monitor as monitor_mod
 from . import pkg as pkg_mod
+from . import packimport as packimport_mod
 from . import lock as lock_mod
 from . import provider as provider_mod
 from . import run as run_mod
 from . import serialconsole as serialconsole_mod
 from . import serialport as serialport_mod
 from . import serialterm as serialterm_mod
+from . import serialtransport as serialtransport_mod
+from . import ymodem as ymodem_mod
 from . import setup as setup_mod
 from . import skillgen
 from .plan import plan_for
@@ -145,6 +151,103 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--hex", action="store_true",
                    help="按十六进制解析 --data（如 '01 A0 FF'）；此时不附加 CRLF")
 
+    p = sub.add_parser("rtt",
+                       help="SEGGER RTT 实时日志通道（走调试线，不占串口）")
+    _add_common(p)
+    rs = p.add_subparsers(dest="rtt_cmd", required=True, metavar="<find|tail|send>")
+
+    def _rtt_common(sp):
+        _add_common(sp)
+        sp.add_argument("-p", "--project", default="",
+                        help="工程名（取它的 ELF 与芯片 RAM；不接探针时可省）")
+        sp.add_argument("--elf", default="", help="ELF 路径（默认取工程 artifacts.elf）")
+        sp.add_argument("--symbol", default="_SEGGER_RTT", help="控制块符号名")
+        sp.add_argument("--addr", default="", help="控制块地址（hex）；跳过符号与扫描")
+        sp.add_argument("--scan", action="append", default=[], metavar="BASE:LEN",
+                        help="扫描区域（可多次）；默认取芯片 RAM")
+        sp.add_argument("--channel", type=int, default=0,
+                        help="通道号（tail 读 up / send 写 down，默认 0）")
+        sp.add_argument("--halt", default="auto", choices=("auto", "running", "halt"),
+                        help="停核策略：auto 先试运行态读、被拒则停核轮询（默认）")
+        sp.add_argument("--attach", action="store_true",
+                        help="不复位目标，直接连到正在运行的固件（tail/send 默认如此）")
+        sp.add_argument("--reset", action="store_true",
+                        help="强制先复位再读（仅 find 默认；tail/send 一般不需要）")
+        sp.add_argument("--ram-image", default="",
+                        help="离线 RAM 镜像（配 --base，无需探针）")
+        sp.add_argument("--base", default="", help="--ram-image 的加载地址，如 0x20000000")
+
+    rf = rs.add_parser("find", help="定位控制块并列出通道")
+    _rtt_common(rf)
+
+    rt = rs.add_parser("tail", help="流式读取通道数据（不解析，字节原样输出）")
+    _rtt_common(rt)
+    rt.add_argument("--duration", type=float, default=0.0, help="秒；0=直到 Ctrl-C")
+    rt.add_argument("--max-bytes", type=int, default=0, help="读够这么多字节就停（0=不限）")
+    rt.add_argument("--poll-ms", type=int, default=20, help="轮询间隔毫秒（默认 20）")
+    rt.add_argument("--rescan-on-stall", action="store_true",
+                    help="连续无数据时重找控制块（boot→app 双块场景，C38e）")
+    rt.add_argument("--record", default="", help="把原始字节追加写入文件")
+    rt.add_argument("--hex", action="store_true", help="按十六进制输出")
+
+    rsend = rs.add_parser("send",
+                          help="往下行通道发一行命令（不需 IDE / 不占串口）")
+    _rtt_common(rsend)
+    rsend.add_argument("text", help="命令文本（含空格请整体加引号）")
+    rsend.add_argument("--eol", default="lf", choices=("lf", "crlf", "none"),
+                       help="行尾（默认 lf；部分固件只认 \\r\\n）")
+    rsend.add_argument("--wait", type=float, default=1.0,
+                       help="发完回读上行通道的秒数（0=不等回显，默认 1.0）")
+
+    rcs = rs.add_parser("clocksync",
+                        help="主机↔固件时钟对齐（min-RTT 中点配对，B6）")
+    _rtt_common(rcs)
+    rcs.add_argument("--samples", type=int, default=8,
+                     help="往返配对次数（默认 8；滑窗 32 内取 RTT 最短）")
+    rcs.add_argument("--wait", type=float, default=1.0,
+                     help="单次等回包的秒数（默认 1.0）")
+    rcs.add_argument("--command", default="info",
+                     help="固件命令（响应须含 up_ms=...；默认 info）")
+
+    p = sub.add_parser("xfer",
+                       help="串口文件传输：XMODEM / XMODEM-1K / YMODEM（引导态升级）")
+    _add_common(p)
+    xf = p.add_subparsers(dest="xfer_cmd", required=True, metavar="<send|recv>")
+
+    xs = xf.add_parser("send", help="把本地文件发给目标（目标侧需已在接收态）")
+    _add_common(xs)
+    xs.add_argument("-p", "--project", required=True, help="项目名（决定默认端口/波特率）")
+    xs.add_argument("--file", action="append", required=True,
+                    help="要发送的文件（可重复；XMODEM 只支持一个）")
+    xs.add_argument("--proto", default="ymodem",
+                    choices=list(ymodem_mod.PROTOCOLS),
+                    help="协议（默认 ymodem；xmodem 走 checksum 兼容路径）")
+    xs.add_argument("--port", help="覆盖 serial.port")
+    xs.add_argument("--baud", type=int, help="覆盖 serial.baud")
+    xs.add_argument("--line", help="覆盖线参数（如 8N1）")
+    xs.add_argument("--timeout", type=float, default=ymodem_mod.DEFAULT_TIMEOUT_S,
+                    help=f"单次等待上限秒（默认 {ymodem_mod.DEFAULT_TIMEOUT_S:g}）")
+    xs.add_argument("--retries", type=int, default=ymodem_mod.DEFAULT_RETRIES,
+                    help=f"单包重发上限（默认 {ymodem_mod.DEFAULT_RETRIES}）")
+    xs.add_argument("--echo", action="store_true",
+                    help="把对端在握手阶段发的非协议字节原样打到 stderr"
+                         "（排查“等不到 'C'”时看设备到底说了什么）")
+
+    xr = xf.add_parser("recv", help="从目标接收文件到本地目录")
+    _add_common(xr)
+    xr.add_argument("-p", "--project", required=True)
+    xr.add_argument("--dir", required=True, help="落盘目录")
+    xr.add_argument("--proto", default="ymodem", choices=list(ymodem_mod.PROTOCOLS))
+    xr.add_argument("--name", default="", help="XMODEM 的落盘名（YMODEM 从报文取）")
+    xr.add_argument("--overwrite", action="store_true", help="允许覆盖已存在文件")
+    xr.add_argument("--max-bytes", type=int, default=64 * 1024 * 1024,
+                    help="单文件大小硬上限（默认 64MB）")
+    xr.add_argument("--port", help="覆盖 serial.port")
+    xr.add_argument("--baud", type=int, help="覆盖 serial.baud")
+    xr.add_argument("--line", help="覆盖线参数（如 8N1）")
+    xr.add_argument("--timeout", type=float, default=ymodem_mod.DEFAULT_TIMEOUT_S)
+    xr.add_argument("--retries", type=int, default=ymodem_mod.DEFAULT_RETRIES)
+
     p = sub.add_parser("ci", help="按 ci/matrix.yaml 跑 CI 矩阵")
     _add_common(p)
     p.add_argument("--onhw", action="store_true", help="连上板门禁一起跑（需探针）")
@@ -255,6 +358,19 @@ def _parser() -> argparse.ArgumentParser:
                     help="每条查询最多取多少个仓库（默认 100）")
     sp.add_argument("--block", help="封禁清单 JSON（市场仓 blocklist.json，紧急下架用）")
     sp.add_argument("--report", help="把发现/拒绝报告写到该路径")
+
+    sp = _pkg_sub("import-cmsis",
+                  "从厂商 CMSIS-Pack（.pack / PDSC）生成芯片 YAML 草稿（只写事实，TODO 留给人）")
+    sp.add_argument("source", nargs="?",
+                    help=".pack / .zip / .pdsc / 已解压目录（.pack 只读 PDSC 成员，不解压）")
+    sp.add_argument("--out", help="输出包目录（默认 packs/installed/<vendor>/<platform>）")
+    sp.add_argument("--vendor", help="覆盖 PDSC 里的 vendor")
+    sp.add_argument("--platform", help="覆盖推导出的 platform（默认取 family 前缀）")
+    sp.add_argument("--match", default="", help="只生成名字包含该串的设备")
+    sp.add_argument("--max", type=int, default=0,
+                    help="最多生成 N 个设备（0 = 不限）")
+    sp.add_argument("--dry-run", action="store_true", help="只出报告，不写盘")
+    sp.add_argument("--check", help="检查已有包目录的生成器版本是否过期（不解析 pack）")
 
     p = sub.add_parser("provider",
                        help="工具链 provider：列表 / 搜索 / 安装 / 卸载（声明式数据包）")
@@ -369,6 +485,10 @@ def _dispatch(args) -> int:
         return cmd_monitor(cfg, args)
     if args.cmd == "serial":
         return cmd_serial(cfg, args)
+    if args.cmd == "rtt":
+        return cmd_rtt(cfg, args)
+    if args.cmd == "xfer":
+        return cmd_xfer(cfg, args)
     if args.cmd == "runs":
         return cmd_runs(cfg, args)
     return 2
@@ -601,6 +721,429 @@ def cmd_serial(cfg: Config, args) -> int:
     else:
         print(serialterm_mod.render(res))
     return 0 if res["ok"] else 1
+
+
+# ── xfer：串口文件传输 ────────────────────────────────────────────
+def cmd_rtt(cfg: Config | None, args) -> int:
+    """SEGGER RTT：``find`` 定位控制块 / ``tail`` 流式读通道。
+
+    退出码：0=正常结束，1=失败（定位不到 / 无内存通道），130=用户中断。
+
+    C38 的落点在代码里：定位方式必须回报（C38b）、**每次运行都重新定位**不跨
+    会话缓存（C38c）、停核只在 ``--halt`` 允许时发生且写进输出（C38f）、
+    取到的字节原样输出、不做第二套解析（C38a）。
+    """
+    from . import rtt as rtt_mod
+    from .debugsession import DebugError, DebugSession
+    from .plan import plan_for
+
+    js = bool(getattr(args, "json", False))
+
+    def fail(code: str, msg: str, hint: str = "") -> int:
+        payload = {"ok": False, "code": code, "error": msg}
+        if hint:
+            payload["hint"] = hint
+        if js:
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+        else:
+            print(f"[elab] rtt 未开始：{msg}" + (f" —— {hint}" if hint else ""),
+                  file=sys.stderr)
+        return 1
+
+    def say(msg: str) -> None:
+        """人读信息走 stderr，保证 stdout 上的字节流/JSONL 不被污染。"""
+        if js:
+            print(json.dumps({"event": "log", "message": msg}, ensure_ascii=False),
+                  flush=True)
+        else:
+            print(msg, file=sys.stderr)
+
+    plan = None
+    project = str(getattr(args, "project", "") or "")
+    if project:
+        try:
+            plan = plan_for(cfg, project)
+        except ElabError as exc:
+            return fail("rtt-bad-project", str(exc))
+    elf = str(getattr(args, "elf", "") or "") or (plan.elf if plan else "")
+    if elf and not Path(elf).exists():
+        return fail("rtt-bad-elf", f"ELF 不存在：{elf}", "先 build，或改用 --addr / --scan")
+    addr = None
+    if getattr(args, "addr", ""):
+        try:
+            addr = int(str(args.addr), 0)
+        except ValueError:
+            return fail("rtt-bad-request", f"--addr 不是数字：{args.addr!r}")
+    try:
+        regions = [rtt_mod.parse_region(x) for x in (getattr(args, "scan", None) or [])]
+    except rtt_mod.RttError as exc:
+        return fail(exc.code, exc.message, exc.hint)
+    ram_image = str(getattr(args, "ram_image", "") or "")
+    ram_base = None
+    if getattr(args, "base", ""):
+        try:
+            ram_base = int(str(args.base), 0)
+        except ValueError:
+            return fail("rtt-bad-request", f"--base 不是数字：{args.base!r}")
+    if ram_image and ram_base is None:
+        return fail("rtt-bad-request", "--ram-image 必须配 --base",
+                    "如 --base 0x20000000（镜像里那份 RAM 被链接到的地址）")
+    if not regions and plan is not None:
+        regions = rtt_mod.default_ram_region(plan.chip)
+    if not regions and ram_image:
+        # 离线镜像：整张图就是扫描范围
+        try:
+            regions = [(ram_base or 0, Path(ram_image).stat().st_size)]
+        except OSError as exc:
+            return fail("rtt-bad-request", f"读不了镜像 {ram_image}：{exc}")
+    if addr is None and not elf and not regions:
+        return fail("rtt-bad-request", "三种定位方式都没有可用输入",
+                    "给 -p <工程>（自动取 ELF + RAM）/ --elf / --addr / --scan 之一")
+
+    # 默认策略：find 复位（要一份确定的现场）；tail / send 走 attach。
+    # ★ 为什么 tail/send 必须 attach：reset halt 会重启设备，于是"看日志"这个
+    #   动作本身制造了一整段 boot 日志、把 2K 环形缓冲填满，命令回包反而被挤掉
+    #   （实测：每发一条命令 init_count +1、log 溢出 3 次、回包读不到）。
+    attach = bool(getattr(args, "attach", False))
+    if not attach and not getattr(args, "reset", False) \
+            and getattr(args, "rtt_cmd", "") in ("tail", "send", "clocksync"):
+        attach = True
+
+    mem = None
+    sess = None
+    try:
+        if ram_image:
+            mem = rtt_mod.open_mem(ram_image=ram_image, base=ram_base)
+        else:
+            if plan is None:
+                return fail("rtt-no-project", "接探针需要 -p <工程>",
+                            "或改用 --ram-image + --base 做离线分析")
+            sess = DebugSession(plan, actor="human", log=say,
+                                options=({"attach": True, "load": False}
+                                         if attach else None))
+            sess.open()
+            mem = rtt_mod.GdbMem(sess, halt_mode=args.halt, log=say)
+            # 调试会话 open 完是"停在入口"的：不放开就没有新日志产生。
+            sess.control("continue")
+
+        loc = rtt_mod.locate(mem, elf=elf or None, addr=addr,
+                             regions=regions or None, symbol=args.symbol, log=say)
+
+        if args.rtt_cmd == "find":
+            if js:
+                payload = loc.as_dict()
+                payload["mem"] = mem.describe()
+                payload["elf"] = elf or ""
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+            else:
+                print(rtt_mod.render_find(loc, mem))
+            return 0
+
+        # ── send（下行命令）────────────────────────────────────────
+        if args.rtt_cmd == "send":
+            channel = int(getattr(args, "channel", 0) or 0)
+            eol = {"lf": "\n", "crlf": "\r\n", "none": ""}[args.eol]
+            payload = (args.text + eol).encode("utf-8")
+            reader = rtt_mod.Reader(mem, loc, channel=channel, log=say)
+            # 先丢掉历史积压，否则回包排队尾 / 固件因缓冲满直接丢回包
+            dropped = reader.discard()
+            if dropped and not js:
+                say(f"[rtt] 已丢弃 {dropped} 字节历史日志（只看本次命令的回包）")
+            res = reader.write_down(payload)
+            if js:
+                print(json.dumps({"ok": bool(res.get("ok")),
+                                  "written": int(res.get("written", 0)),
+                                  "dropped": int(res.get("dropped", 0)),
+                                  "channel": channel,
+                                  "control_block": hex(loc.addr)},
+                                 ensure_ascii=False))
+            elif not res.get("ok"):
+                print(f"[rtt] 下行写入失败：{res.get('error')}", file=sys.stderr)
+            else:
+                say(f"[rtt] 已写入 down[{channel}]：{res['written']} 字节"
+                    + (f"（缓冲满丢弃 {res['dropped']}）" if res.get("dropped") else ""))
+
+            wait = float(getattr(args, "wait", 1.0) or 0.0)
+            if wait > 0.0 and res.get("ok"):
+                deadline = time.monotonic() + wait
+                total = 0
+                while time.monotonic() < deadline:
+                    # ★ 必须"让目标先跑一会儿"再取数：每次 poll 都要 halt/resume
+                    #   （停核轮询），间隔 20ms 时目标永远跑不到下一次
+                    #   ElabRtt_Poll（100ms 节拍）—— 命令写进去了、回包却始终
+                    #   不出现。实测踩过：脚本里 sleep 400ms 能拿到，CLI 拿不到。
+                    time.sleep(0.25)
+                    data = reader.poll()
+                    if data:
+                        total += len(data)
+                        sys.stdout.write(data.decode("utf-8", "replace"))
+                        sys.stdout.flush()
+                if not js and total == 0:
+                    say("[rtt] 回显窗口内没有新日志（命令可能不被固件识别）")
+            return 0
+
+        # ── clocksync（主机↔固件时钟对齐，B6）──────────────────────
+        if args.rtt_cmd == "clocksync":
+            from . import clocksync as clocksync_mod
+            reader = rtt_mod.Reader(mem, loc, channel=0, log=say)
+            reader.discard()
+            cs, detail = clocksync_mod.collect(
+                reader, samples=int(getattr(args, "samples", 8) or 8),
+                wait_s=float(getattr(args, "wait", 1.0) or 1.0),
+                command=str(getattr(args, "command", "info") or "info"),
+                log=None if js else say)
+            est = cs.estimate()
+            ok = est is not None
+            out = {"ok": ok, "estimate": est, "samples": detail,
+                   "control_block": hex(loc.addr), "mem": mem.describe()}
+            if js:
+                print(json.dumps(out, ensure_ascii=False, indent=2))
+                return 0 if ok else 1
+            for row in detail:
+                if row.get("ok"):
+                    say(f"  #{row['i'] + 1}: fw={row['fw_ms']}ms  "
+                        f"rtt={row['rtt_ms']:.1f}ms  offset={row['offset_ms']:+.1f}ms")
+                else:
+                    say(f"  #{row['i'] + 1}: ✗ {row.get('error')}")
+            if est is None:
+                say("[clocksync] 没有一次成功的配对（看固件命令是否回 up_ms）")
+                return 1
+            # 人类可读的结论：偏移怎么用 + 误差是多少，两句都说全
+            say(f"[clocksync] 偏移 offset = {est['offset_ms']:+.3f} ms"
+                f"（fw = host + offset，基于 {est['samples']} 次配对里 RTT 最短的一次）")
+            say(f"[clocksync] 往返 {est['rtt_ms']:.3f} ms → 对齐误差 ≤ "
+                f"{est['error_ms']:.3f} ms（半个往返）；滑窗离散 "
+                f"{est['spread_ms']:.3f} ms")
+            if not est.get("stable"):
+                say("[clocksync] ⚠ 偏移在滑窗内漂移：本轮停核轮询期间固件时钟落后"
+                    "墙钟（核心被反复暂停），offset 只代表最近一次采样时刻 ——"
+                    "跨时间使用请重测，或改用固件侧自洽的时间戳")
+            return 0
+
+        # ── tail ────────────────────────────────────────────────
+        channel = int(getattr(args, "channel", 0) or 0)
+        rescan = None
+        if getattr(args, "rescan_on_stall", False):
+            rescan = lambda: rtt_mod.locate(              # noqa: E731
+                mem, elf=elf or None, addr=None, regions=regions or None,
+                symbol=args.symbol, log=say)
+        src = rtt_mod.Source(mem, loc, channel=channel, rescan=rescan, log=say)
+        if js:
+            print(json.dumps({"event": "open", **loc.as_dict(),
+                              "channel": channel, "mem": mem.describe()},
+                             ensure_ascii=False), flush=True)
+        else:
+            print(rtt_mod.render_find(loc, mem))
+            print(f"[rtt] 读取通道 {channel}（{src.reader.name}，缓冲 {src.reader.up.size} 字节）…")
+        rec = open(args.record, "ab") if getattr(args, "record", "") else None
+        t0 = time.time()
+        total = 0
+        polls = 0
+        rc = 0
+        try:
+            while True:
+                polls += 1
+                data = src.pump()
+                if rescan is not None:
+                    src.maybe_relocate()
+                    data += src.take_pending()
+                if data:
+                    # ★ --max-bytes 是"最多要这么多"，不是"至少"：pump() 一次会取回
+                    #   当前可用的整批（RTT 是 20ms 轮询 + 整个环形缓冲），首轮常常远
+                    #   多于剩余额度。原实现先整批写出再判额度 —— 实测真板
+                    #   `--max-bytes 22` 打出了 23 字节（末尾多一个缓冲区的 0x00）。
+                    #   这里按剩余额度截断，输出字节数与用户要求严格一致。
+                    limit = int(getattr(args, "max_bytes", 0) or 0)
+                    if limit and total + len(data) > limit:
+                        data = data[: limit - total]
+                if data:
+                    total += len(data)
+                    if rec is not None:
+                        rec.write(data)
+                    if js:
+                        print(json.dumps({"event": "data", "t": round(time.time() - t0, 3),
+                                          "bytes": len(data),
+                                          "text": data.decode("utf-8", "replace")},
+                                         ensure_ascii=False), flush=True)
+                    elif getattr(args, "hex", False):
+                        for i in range(0, len(data), 16):
+                            row = data[i:i + 16]
+                            sys.stdout.write(f"{row.hex(' ')}\n")
+                        sys.stdout.flush()
+                    else:
+                        sys.stdout.write(data.decode("utf-8", "replace"))
+                        sys.stdout.flush()
+                if getattr(args, "max_bytes", 0) and total >= args.max_bytes:
+                    break
+                if getattr(args, "duration", 0) and time.time() - t0 >= args.duration:
+                    break
+                if ram_image and not data:
+                    # 离线镜像不会自己产出新数据：读空就是读完了，别让用户等超时
+                    break
+                if not data:
+                    time.sleep(max(0.001, int(getattr(args, "poll_ms", 20)) / 1000.0))
+        except KeyboardInterrupt:
+            rc = 130
+        except rtt_mod.RttError as exc:
+            say(f"[rtt] 读取中断：{exc.message}" + (f"（{exc.hint}）" if exc.hint else ""))
+            rc = 1
+        finally:
+            if rec is not None:
+                rec.close()
+        summary = {"ok": rc == 0, "bytes": total, "polls": polls,
+                   "seconds": round(time.time() - t0, 3),
+                   "relocations": src.relocations, "mem": mem.describe()}
+        if js:
+            print(json.dumps({"event": "done", **summary}, ensure_ascii=False), flush=True)
+        else:
+            extra = f"，控制块切换 {len(src.relocations)} 次" if src.relocations else ""
+            print(f"\n[rtt] 结束：{total} 字节 / {polls} 次轮询 / "
+                  f"{time.time() - t0:.1f}s{extra}", file=sys.stderr)
+            if args.record:
+                print(f"[rtt] 原始字节已追加到 {args.record}", file=sys.stderr)
+        return rc
+    except rtt_mod.RttError as exc:
+        return fail(exc.code, exc.message, exc.hint)
+    except DebugError as exc:
+        msg = str(exc)
+        hint = getattr(exc, "hint", "") or ""
+        blob = f"{msg} {hint}".lower()
+        if any(k in blob for k in ("unable to find a matching", "cmsis-dap", "libusb",
+                                   "no device found", "could not find")):
+            return fail("rtt-no-probe", "没有找到调试探针（CMSIS-DAP / ST-Link 未连上）",
+                        "插上探针再试；或改用 --ram-image + --base 做离线分析")
+        return fail(getattr(exc, "code", "debug-error"),
+                    msg.splitlines()[0][:200], hint.splitlines()[0][:200] if hint else "")
+    finally:
+        if sess is not None:
+            try:
+                sess.close()
+            except Exception:                        # noqa: BLE001 - 收尾不掩盖主错误
+                pass
+
+
+def cmd_xfer(cfg: Config, args) -> int:
+    """XMODEM / YMODEM 传文件。退出码：0=完整送达/收妥，1=失败，130=用户中断。
+
+    ★ 为什么放在串口通道而不是烧录通道：调试器写 flash 要求"探针 + 芯片在位"，
+      而 bootloader 场景恰恰是"没有探针、只有一根串口线"。两条路互补，不重叠。
+    ★ 进引导态**不代劳**：拉 BOOT0 / 发魔术字 / 抢 100ms 窗口，各家不同，
+      自动猜会变成"看着像成功、其实没进" —— 本命令只负责进去之后把字节送完。
+    """
+    from . import serialmon as serialmon_mod
+
+    target = serialtransport_mod.resolve(
+        cfg, args.project, port=args.port or "", baud=args.baud or 0,
+        line=args.line)
+    if target.errors or not target.label:
+        err = "；".join(target.errors) or target.reason or "目标端口无法解析"
+        if args.json:
+            print(json.dumps({"ok": False, "code": "xfer-bad-target", "error": err},
+                             ensure_ascii=False, indent=2))
+        else:
+            print(f"[elab] xfer 未开始：{err}", file=sys.stderr)
+        return 1
+
+    # 同进程内的监视会话会抢同一根口（跨进程由 OS 的独占句柄兜住）
+    st = serialmon_mod.status()
+    if st.get("active") and str(st.get("port") or "").upper() == target.label.upper():
+        msg = (f"串口监视正在占用 {target.label}：先关闭监视再传输"
+               f"（POST /api/serial/monitor action=close，或面板上点关闭）")
+        if args.json:
+            print(json.dumps({"ok": False, "code": "xfer-port-busy", "error": msg},
+                             ensure_ascii=False, indent=2))
+        else:
+            print(f"[elab] xfer 未开始：{msg}", file=sys.stderr)
+        return 1
+
+    stop = threading.Event()
+
+    def on_progress(ev: dict) -> None:
+        if args.json:
+            return
+        done = ev.get("sent") if ev.get("sent") is not None else ev.get("received", 0)
+        total = ev.get("total") or ev.get("declared") or 0
+        pct = f"{done * 100 // total:3d}%" if total else "  ?%"
+        sys.stdout.write(f"\r[elab] {ev.get('file', '')}  {pct}  "
+                         f"{done}/{total or '?'} 字节  包 #{ev.get('packets', 0)}   ")
+        sys.stdout.flush()
+
+    def log(msg: str) -> None:
+        if args.json:
+            return
+        sys.stdout.write("\r" + " " * 78 + "\r")
+        print(msg)
+
+    res: dict = {}
+    code = 0
+    old_handler = None
+    try:
+        if not args.json:
+            print(f"[elab] {target.label} @ {target.baud} {target.line.text}"
+                  f"  协议 {args.proto}  （Ctrl+C 中止）")
+        old_handler = signal.signal(signal.SIGINT, lambda *_: stop.set())
+        io = serialtransport_mod.open(target, for_write=True)
+        try:
+            with io:
+                if args.xfer_cmd == "send":
+                    items = [ymodem_mod.FileItem.from_path(f) for f in args.file]
+                    if not args.json:
+                        for it in items:
+                            print(f"[elab]   发送 {it.name}（{it.size} 字节）")
+                    echo = None
+                    if getattr(args, "echo", False):
+                        echo = lambda chunk: print(                     # noqa: E731
+                            chunk.decode("utf-8", errors="replace"),
+                            end="", file=sys.stderr, flush=True)
+                    res = ymodem_mod.send(
+                        io, items, proto=args.proto, timeout=args.timeout,
+                        retries=args.retries, on_progress=on_progress, log=log,
+                        cancel=stop.is_set, echo=echo)
+                    if echo is not None:
+                        # 收尾回显：设备在 EOT 之后说的话（校验结果、状态、复位提示）
+                        # 是最值得看的一段 —— 主机这时的进度条已经 100%，但设备
+                        # 可能正在报 "CRC 不对/状态没写进去"。给它 1.5s 说完。
+                        end = time.time() + 1.5
+                        while time.time() < end:
+                            chunk = io.read(512)
+                            if chunk:
+                                echo(chunk)
+                            else:
+                                time.sleep(0.03)
+                else:
+                    res = ymodem_mod.recv(
+                        io, args.dir, proto=args.proto, timeout=args.timeout,
+                        retries=args.retries, name=args.name,
+                        overwrite=args.overwrite, max_bytes=args.max_bytes,
+                        on_progress=on_progress, log=log, cancel=stop.is_set)
+        finally:
+            if not args.json:
+                print("")
+    except ymodem_mod.XferError as exc:
+        code = 130 if exc.code == "xfer-cancelled-by-user" else 1
+        if args.json:
+            print(json.dumps({"ok": False, **exc.as_dict()}, ensure_ascii=False, indent=2))
+        else:
+            print(f"[elab] 传输失败（{exc.code}）：{exc.message}", file=sys.stderr)
+            if exc.hint:
+                print(f"[elab] 排查方向：{exc.hint}", file=sys.stderr)
+    except OSError as exc:
+        code = 1
+        if args.json:
+            print(json.dumps({"ok": False, "code": "xfer-open-failed",
+                              "error": str(exc)}, ensure_ascii=False, indent=2))
+        else:
+            print(f"[elab] 打不开 {target.label}：{exc}", file=sys.stderr)
+    finally:
+        if old_handler is not None:
+            signal.signal(signal.SIGINT, old_handler)
+
+    if code == 0 and res:
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            print(ymodem_mod.render(res))
+    return code
 
 
 # ── runs：运行产物管理 ────────────────────────────────────────────
@@ -927,6 +1470,47 @@ def cmd_pkg(cfg: Config, args) -> int:
             for report in reports:
                 print()
                 print(setup_mod.render(report))
+        return 0
+
+    if cmd == "import-cmsis":
+        if args.check:
+            rep = packimport_mod.check_dir(args.check)
+            if args.json:
+                print(json.dumps(rep, ensure_ascii=False, indent=2))
+            else:
+                print(f"[elab] 生成器当前版本：{rep['current']}；目录：{rep['dir']}")
+                if not rep["files"]:
+                    print("  （目录内没有 chips/*.yaml）")
+                for row in rep["files"]:
+                    mark = ("过期" if row["stale"]
+                            else "外部" if row["generated_by"] is None else "最新")
+                    print(f"  {mark}  {row['file']}  (generated-by={row['generated_by']})")
+                    if row["stale"]:
+                        print(f"        {row['reason']}")
+            return 1 if rep["stale"] else 0
+
+        if not args.source:
+            raise ElabError("import-cmsis 需要 pack 路径（或 --check 检查已有目录）")
+        try:
+            rep = packimport_mod.import_pack(
+                args.source, args.out,
+                out_root=pkg_mod.install_root(cfg),
+                vendor=args.vendor or "", platform=args.platform or "",
+                match=args.match, max_devices=args.max,
+                openocd_scripts=Host(cfg).openocd_scripts,
+                dry_run=args.dry_run)
+        except packimport_mod.PackImportError as exc:
+            raise ElabError(f"pack 导入失败：{exc}") from exc
+        if args.json:
+            print(json.dumps(rep, ensure_ascii=False, indent=2))
+            return 0
+        print(packimport_mod.render_report(rep))
+        if args.dry_run:
+            print("[elab] --dry-run：未写盘")
+        elif rep["counts"]["written"]:
+            print()
+            print("[elab] 下一步：补齐 YAML 里的 TODO（compiler_defines / openocd_target），"
+                  "再 `elab pkg verify <vendor>/<platform>` 校验结构")
         return 0
 
     if cmd == "list":

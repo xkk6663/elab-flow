@@ -358,6 +358,28 @@ export interface SerialWriteResult {
 }
 
 /**
+ * `POST /api/serial/xfer` 的结果：驾驶舱直接发二进制文件（XMODEM/YMODEM）。
+ * ★ `ok:false` 可能来自"动作执行了但失败"（HTTP 200），所以 `error` 必须读。
+ */
+export interface SerialXferResult {
+  ok: boolean;
+  code?: string;
+  error?: string;
+  hint?: string;
+  file?: string;
+  size?: number;
+  proto?: string;
+  port?: string;
+  baud?: number;
+  packets?: number;
+  retries?: number;
+  seconds?: number;
+  /** 抽样的进度事件（用于面板展示/证据，不是逐包全量） */
+  progress?: Array<Record<string, unknown>>;
+  logs?: string[];
+}
+
+/**
  * `POST /api/serial` 的 `dry_run` 结果：只算字节，不碰串口。
  * ★ 自动格式识别与字节预览的唯一事实源在服务端（`serialterm.resolve_payload`）。
  */

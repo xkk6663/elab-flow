@@ -7,11 +7,167 @@
 
 ## [Unreleased]
 
+---
+
+## [V4.1.0] — 2026-11-26（固件侧 RTT · YMODEM OTA 加固 · 驾驶舱直传/时钟对齐/字段位图 · 图文教程）
+
+主仓大版本：`cockpit.server.COCKPIT_VERSION` 与 `services.elab.__version__` 同步升到
+**4.1.0**，tag `v4.1.0`；随仓插件版本不变（1.0.0）。
+插件 `DEFAULT_KERNEL_VERSION` 刻意仍指向已发布的 `4.0.0`，待 GitHub Release 上线 v4.1.0 后再同步。
+验收报告：`docs/reports/验收_竞品遗留四项_2026-11-26.md`。
+
+### 竞品遗留四项补齐（2026-11-26，第四轮）
+
+上一轮盘点竞品可吸收面后，把剩下的四个尾巴一次补完：
+
+- **驾驶舱直传文件**（MICU P1 遗留）：`POST /api/serial/xfer` 收二进制 body
+  （16MB 独立上限，不走 base64 JSON），落临时文件复用 `ymodem.send`，传完即删；
+  C39a 闸门**只对该路径**放行 octet-stream，C40e 三重互斥（run / 监视 / 并发）。
+  面板新增 `YMODEM` 按钮。真板：49592 B / 49 包 / 0 重发，dump 与文件逐字节一致、
+  CRC32 `EA3499B5` 双向匹配，`elab monitor` 闭环 OK。
+- **write_grant 面板展示**（MICU P2 遗留）：写权限的 actor / 授予时刻 / 来源
+  从悬浮提示提到可见区域，类型层补齐 `write_grant`。
+- **B6 时钟对齐**：新增 `services/elab/clocksync.py` 与 `elab rtt clocksync`；
+  min-RTT 中点配固件 tick（`info` 回包新增 `up_ms`），同时输出半往返误差与滑窗离散，
+  不把停核测量造成的漂移伪装成标定值（真板 8/8 配对，13 例单测）。
+- **B7 字段位图**：`serialcodec` / `serialmon` 增加按字段名归因的 `field_errs`，
+  "帧好但某字段坏"不再混进整帧丢弃（2 例新测）。
+
+新增约束 C40o / C40p / C40q；全量 **864 tests，OK（skipped=4）**，
+前端构建 + 契约校验通过。
+
 借鉴 [XRDAP-Host](https://github.com/Jiu-xiao/XRDAP-Host)（Apache-2.0）的调研结论落地。
 调研与验收过程见 `docs/reports/调研_XRDAP-Host可借鉴点_2026-11-16.md`、
 `docs/reports/验收_XRDAP借鉴优化_2026-11-16.md`。
 
+同轮落地 [MICU-OmniProbe](https://github.com/zuoliangyu/MICU-OmniProbe) 调研的 P0–P2 项
+（CMSIS-Pack 导入、串口队列扩容、YMODEM 传输、写接口加固）。
+该仓库**没有 LICENSE 文件**（README 只有 MIT 徽章），因此只借鉴设计、未复制任何源码；
+边界见 `docs/reports/调研_MICU-OmniProbe可借鉴点_2026-11-26.md` §8。
+
+### 图文教程《固件侧 RTT 与 OTA 优化上手》（2026-11-26，第三轮）
+
+`docs/tutorials/10-固件侧RTT与OTA优化上手_STM32F411CEU6.md` +
+素材 `docs/tutorials/assets/rtt-ota/` 共 17 张：4 张驾驶舱**实机截图**（transport=rtt 心跳流、
+FireWater 波形 170 帧 2 通道等）、7 张 SVG 图解（内存布局/OTA 全链路/三个事故复盘/吞吐与提速）、
+6 张 CLI 实录（文字逐字来自真板实跑）。索引见 `docs/README.md` 与根 `README.md` 教程清单。
+
+### 固件侧 RTT 落地 + YMODEM/OTA 优化（2026-11-26，第二轮）
+
+上一轮留的缺口是"主机侧能读、固件侧没写"。本轮把固件侧补齐，并顺手把
+**一条 RTT 命令 30 秒**和**一半的 OTA 吞吐**找回来。验收：
+`docs/reports/验收_固件侧RTT与OTA优化_2026-11-26.md`。
+
+新增：
+
+- **固件侧 RTT**（`components/rtt/core/elab_rtt.c/.h`，C38n）：SEGGER 控制块放在
+  **链接脚本固定的 RAM 尾部**（`_SEGGER_RTT = ORIGIN(RAM)+LENGTH(RAM)` = `0x2001F000`，
+  三份 `.ld` 把 RAM 128K→124K），2 上 1 下：`log 2048` / `evt 1024` / `cmd 256`。
+  `Init` 幂等（沿用 boot 建好的控制块与读写偏移），写入走 PRIMASK 临界区 + 屏障 +
+  "满则丢新不覆盖未读"；`ElabRtt_Printf` 自己实现最小格式化（**不 include stdio.h**，
+  否则 boot 32K 分区里 `vsnprintf` 一个函数吃掉 5KB）。boot/APP 各在 `main()` 第一句
+  `ElabRtt_Init()`，boot 跳 APP 后地址不变 → 主机不必重定位就能连续读两段日志。
+  真板：`rtt find` 走 ELF 符号、`rtt tail` 读到 boot→APP 连续日志、
+  `rtt send` 双向可用（`ping/stat/log/evt/reset` + 业务 `info/led/ota`）。
+- **`elab rtt send`**（`elab rtt send "<cmd>" [--eol lf|crlf|none] [--wait s]`）：
+  往下行通道写一行命令并回读上行。默认 `--attach`（不复位），发送前丢弃历史积压，
+  回读前置 250ms 让目标跑到 `ElabRtt_Poll`。
+- **RTT 启动邮筒**（`BOOT`/`YMOD`，RAM `0x2001FFF0`）：APP 里 `rtt send "ota"` 写邮筒 + 复位，
+  boot 读到就进 60s 长等待，人手不必再跟 2s 窗口抢时间。
+- **YMODEM 写后回读校验**（C40j）：写完把目标区读回来重算 CRC32 与接收值比对，
+  结果进 `OtaYmodemResult.verified/verify_crc32`；不一致报 `ERR_VERIFY` 并**保留旧状态**。
+  完成行同时报 `flash time: N ms`，吞吐不满意时能一眼分清"串口慢"还是"Flash 慢"
+  （真板实测 Flash 只占 194ms / 49KB，瓶颈不在这）。
+- **`elab rtt`/`debug` 单条命令秒级化**（C38o/C38p）：`attach` 会话不再跑 `run-to-main`；
+  `GdbMem._halt()` 不再重复 `wait_stop`。实测 `rtt tail` 30.5s → **3.2s**、`rtt send` → **5.0s**。
+- **真板手工脚本两件**：`tests/manual/open_boot_window.py`（写 RTT 邮筒 + 复位，
+  确定性打开 YMODEM 长等待，不依赖 APP 是否还在跑）、
+  `tests/manual/probe_ymodem_ack.py`（把"主机写"与"设备应答"分开计时 ——
+  本轮 69% 的提速就是它先证明了"瓶颈不在 Flash"、再定位到 `read(n)` 语义）。
+
+修复：
+
+- **`ota` 命令被永久重放**（C38o）：`ElabRtt_Poll` 回写 `RdOff` 在 `handle_line` 之后，
+  回调里复位 → 命令仍在缓冲，每次上电重投一次，设备在
+  "APP 消费 ota → 复位 → boot 长等待 → 跳 APP → 又消费 ota" 之间死循环。
+  改为**先提交读指针再执行回调**。
+- **YMODEM 大文件截断且"报成功"**：RX 环缓冲 1024 < 单包 1029 → DMA 包内绕回、字节错位，
+  实测只写进 34/49 包（70.3%）而主机报 100%——设备上 `0x0801AC38` 起全 `0xFF`，
+  APP 一进 `__libc_init_array` 就 UNDEFINSTR 硬挂（静默变砖）。修：`SERIAL_RX_BUF_SIZE`
+  1024→**8192**（C40l）；坏包判定后**先清 RX 再 NAK**（C40m）。
+- **YMODEM 只有一半吞吐**：`Chan._fill` 用 `read(512)`，而 `read(n)` 的语义是"凑满 n 或超时"，
+  一个 1 字节 ACK 要多等满 200ms 端口超时。改用 `in_waiting` 先问后读（C40k）：
+  49 包 **9.36s → 5.64s（5.2 → 8.6 KB/s，约 77% 线上极限）**，ACK 延迟 p50 127ms → 57ms。
+- **`STATE_UPGRADING` 且无可续传点时无 YMODEM 入口**：上电直接进私有协议主循环，
+  "最需要 YMODEM 的时候恰好没有它"。补邀请窗口。
+- **`-include` 生成头/port 头里的 `chips/*.yaml` 字样触发 `-Wcomment`**：每个翻译单元一条，
+  整轮构建刷几十条无害告警；改写文档措辞。
+
 ### 新增
+
+- **RTT 实时日志通道**（`elab rtt find|tail` / `services/elab/rtt.py`，C38）：主机侧
+  直接读写目标 RAM 的实现 —— 纯标准库解 ELF 取 `_SEGGER_RTT`、按 SEGGER 控制块布局
+  读环形缓冲并回写 `RdOff`。定位**三选一并回报**（ELF 符号 / 指定地址 / RAM 扫描，
+  带 `tried` 证据），地址不跨会话缓存；`/--halt auto|running|halt` 三态停核策略，
+  降级必打日志。`--ram-image + --base` 可对 RAM 快照做离线分析（无探针也能跑）。
+  41 例单测：合成 ELF32/64、回绕读、落后截断、双控制块跟随、MI `^error` 语义、
+  CLI 端到端；真实 ARM ELF 与 `arm-none-eabi-nm` 交叉核对 581 条符号 **0 未命中**。
+  已上板（同日 v2）：真板**运行态读被 gdb 拒绝 → 自动降级停核轮询**并打印代价；
+  `RttIO` 也已接进 `open_session`（见下条与
+  `docs/reports/验收_YMODEM真板OTA与RTT通道_2026-11-26.md`）。
+
+- **`transport=rtt`**（C38a 闭环 / C38l）：`serialtransport.KINDS` 增加 `"rtt"`，
+  `resolve()/open()` 与串口**同一处**解析与开户（`open_rtt` 把 `DebugSession` 释放挂 `on_close`），
+  `serialmon.open_session(rtt=…)` 之后行投影 / 解码 / 波形 / 触发 / 录制**全部复用原链路**；
+  `_snapshot.rtt` 暴露 `located/needs_halt`；`/api/serial/monitor action=open` 转发 `rtt`，
+  `capabilities.transports` 从 `KINDS` 派生并给 rtt 标 `no_baud`（界面不再问波特率）。
+  新增 9 例（离线镜像 + 活源双路径、跨批触发、字节原样进波形）。
+
+- **真板 RTT 读取通路自检**（`tests/manual/probe_rtt_board.py`，需硬件，不进 CI）：
+  在目标 RAM 里摆一个符合 SEGGER 规范的 1 up 通道控制块 + 缓冲，再让 `elab rtt find/tail`
+  读回来逐字节比对。用途是把"**宿主能不能读**"与"**固件有没有写**"分开判定：
+  F411 的 boot/app 都还没链接 `_SEGGER_RTT`，本脚本证明前者已通、后者仍是缺口，
+  不制造"RTT 在真板上跑通了"的错觉。
+
+- **固件侧 YMODEM 接收通道**（`components/ota/core/ota_ymodem.c/.h`，C40g/h/i）：
+  芯片无关，只依赖 `Transport` + `OtaFlashHal`。boot 在 RUNNING 的 2 s 窗口里每 300 ms 发一个
+  `'C'` 邀请，收到 `SOH/STX` 即转交；**等到合法头包才 `EraseRangeFull`**（"主机连上又走了"
+  不能白擦正在跑的固件）。语义上**直写 ACTIVE 槽**（YMODEM 无续传/试运行/回滚），
+  并加 Reset 向量落范围判据：落不进本槽就当场拒绝并保留旧状态，避免"升级成功、复位跑老固件"的假成功。
+
+- **串口文件传输**（`elab xfer send|recv` / `services/elab/ymodem.py`）：标准
+  XMODEM（CRC / checksum8 自动降级）/ XMODEM-1K / YMODEM batch，零第三方依赖。
+  每个等待都有 `--timeout` / `--retries` 上限，失败给稳定错误码
+  （`xfer-no-response` / `xfer-retries` / `xfer-cancelled` / `xfer-too-large` /
+  `xfer-exists` / `xfer-mode-mismatch`）+ 排查方向。接收端文件名强制清洗
+  （只取 basename、去非法字符、拒 Windows 保留名），落盘先 `*.part` 再改名；
+  XMODEM 无大小字段，按惯例剥尾部 `0x1A` 并**如实记录剥掉多少字节**。
+  19 例单测（含内存双端真跑、ACK 丢失重发、越界/覆盖/超限拒绝）。
+- **写接口来源闸门**（C39a）：`POST` / `DELETE` 一律先校验 —— 显式
+  `Content-Type` 非 `application/json` → 415，`Sec-Fetch-Site: cross-site` → 403，
+  `Origin` 非本机且非与 `Host` 同源 → 403；无 `Origin`（curl/CLI/agent）放行。
+  挡住的是"浏览器用 `text/plain` 发简单请求绕过 CORS 预检"这条真实路径。
+- **写权限凭据 + 显式撤销**（C39b/c）：`_allow_write` 从 bool 改为凭据
+  （`granted/requested/actor/at/source/reason/prev`）；`POST /api/debug/write-grant`
+  显式授予/撤销，授予只认 `human`，agent 自查权返回 403 `debug-write-denied-by-policy`；
+  agent 开会话时请求 `allow_write=true` **不再静默降权**，`write_grant.denied` 写明原因。
+- **上限自描述**（C39d）：`/api/capabilities.limits` 一处列出 HTTP body/排空、SSE、
+  capture、调试会话/租约/审计、串口传输的全部硬上限；`Content-Length` 非法回 400
+  （原为未捕获 `ValueError` → 500）。
+
+- **CMSIS-Pack 导入**（`elab pkg import-cmsis` / `services/elab/packimport.py`）：从厂商
+  `.pack` / `.pdsc` 生成 `chips/*.yaml` 草稿，按 `family → subFamily → device` 三级继承取
+  `processor` / `memory` / `debug.svd`；PDSC 里没有的事实（`compiler_defines`、
+  `openocd_target`、`linker`、`ota_layout`、`pitfalls`）一律写 TODO，**不猜**。
+  `.pack` 只 `read()` PDSC 成员、不解压（零 Zip Slip 面）。产物带
+  `generated-by: elab-packimport/<n>`，`--check <dir>` 报过期，`elab doctor` 新增
+  `packgen.<包>` 检查（只警告带 `generated-by` 的旧产物，手写包静默）。实测三个 ST DFP pack
+  （F1 95 台 / F4 149 台 / C0 54 台）全部解析，与手写 YAML 的内存值逐值一致。
+- **Windows 串口 OS 队列扩容**（`serialport.RX_QUEUE_BYTES` 64 KB / `TX_QUEUE_BYTES` 8 KB）：
+  ctypes 后端在 `SetCommState` 后调 `SetupComm`；pyserial 后端尽力从私有句柄补一刀。
+  默认 4 KB 在高波特率下会先于应用层丢字节。实测 COM11：`backend=ctypes rx_queue=65536`。
+  失败不阻断（蓝牙 SPP 等虚拟口不实现），`serialmon` 状态里新增 `rx_queue` 字段，
+  monitor 打开日志带「OS RX 队列 64K」。
 
 - **采样健康度归因**（`serialmon.frame_stats().verdict`）：按 `link_error → consumer_slow →
   link_saturated → ok/idle` 给结论与处方，只用**窗口内**量（累计值会被早期故障永久污染）。
@@ -34,6 +190,23 @@
 
 ### 修复
 
+- **`elab rtt tail --max-bytes` 会多给字节**：原实现先整批写出再判额度，pump 一次拿回的是
+  当前可用整批（RTT 是 20 ms 轮询 + 整个环形缓冲），实测 `--max-bytes 22` 打出 23 字节
+  （末尾多一个缓冲区里的 `0x00`）。改为按剩余额度截断，输出字节数与要求严格一致。
+- **触发跨批不命中**（C38m）：RTT 20 ms 轮询会把一行日志拆进两批，按"这一批"匹配就时灵时不灵。
+  `_cap_match_bytes` 改为保留 `len(needle)-1` 字节尾窗做跨批匹配；跨批命中只产出一条记录
+  （不新增假记录、`seq` 只加一次），交给记录的前缀只有 needle 自身落在上一批的那部分。
+- **`DebugSession.control("continue")` 对"目标已在跑"报错**：gdb 回
+  `Cannot execute this command while the selected thread is running`，对"我只想让它继续跑"
+  的调用方这算已达成。真板 `elab rtt find` 曾因此直接失败。
+- **固件 YMODEM 通道三处静默失败**（C40g/h/i，全部只在真板暴露）：
+  ① 末包按头包 `size` 截断后再写 + 算 CRC（否则 43.3 KB 的 bin 按 45056 字节写，boot 报
+  `err=FLASH` 而传输侧显示 100%）；② 每字/包前 `__HAL_FLASH_CLEAR_FLAG(...)`
+  （SR 残留 `PGPERR/PGSERR` 时 `HAL_FLASH_Program` 直接返回且**一个字节都不写**，
+  症状是 `YMODEM done` 打出来了、复位后状态区还是 `0xFFFFFFFF`）；③ EOT 改为
+  "先 NAK → 300 ms → 无条件 ACK"（原来等整包 3 s，与主机互等约 20 s）。
+  另修 boot 提示语里的字面 `'C'` —— 它与 YMODEM 邀请同字节，会让主机在自己还没进接收循环时
+  发出头包（实测卡 2 分钟）。
 - **`frame_stats()` 在无会话时返回残缺骨架**（缺 `verdict` 等键）：前端 `r.error_rate ?? 0`
   会把缺字段读成 0，于是「根本没在监视」显示成「错 0.0%」的假健康。现在两种状态键集一致，
   前端按 `active` 显示「无服务端视角」。
@@ -47,6 +220,20 @@
 
 ### 文档
 
+- `docs/design/设计约束.md` 新增 **C39 本机 HTTP 写接口的来源闸门与权限凭据**（C39a–C39d）
+  与 **C40 串口文件传输**（C40a–C40f）。全仓 `C1–C38` 引用同步为 `C1–C40`。
+- `docs/design/设计约束.md` 的 **C38** 由"只定边界"改为 **v1 已实现**：
+  新增 C38j（协议层与内存通道解耦）、C38k（停核三态必须回报）；**C38g 按实测修正** ——
+  AT32 的 openocd 二进制里 `SEGGER RTT` 出现 0 次（`rtt server` 是空壳监听），
+  上一版"扫描式定位"属过度推断。
+- `docs/reports/验收_RTT通道_2026-11-26.md`：两版 openocd 的能力取证、ELF 与 nm 的
+  交叉核对、CLI 实录、C38 逐条对照、以及"未上板"的 5 条限制。
+- `docs/reports/干跑验证报告_P1P2_2026-11-26.md`：YMODEM 端到端实测数据 + 写接口闸门
+  逐项取证 + 13 项回归结论。
+- `docs/reports/调研_MICU-OmniProbe可借鉴点_2026-11-26.md`：能力对照表 + 分级借鉴清单 +
+  无 LICENSE 的合规结论。
+- `docs/reports/干跑验证报告_CMSISPack导入.md`：三个真实 pack 的干跑数据、与手写 YAML 的
+  交叉核对、安全边界验证（Zip Slip / 审计 / 陈旧检测）。
 - `docs/design/设计约束.md` 新增 **C37 探针所有权与调试会话独占**（C37a–C37e）。
 - 调研报告修正四处误判（A3 游标已有、C2 撞拍前提不成立、C3 对位应为假 gdb、
   变量表达式其实已支持）。

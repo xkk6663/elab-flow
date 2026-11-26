@@ -132,7 +132,10 @@ def render_gen_header(layout: dict, chip_id: str = "",
     head = (
         "/* ota_layout_gen.h —— ★ 生成文件，勿手改！\n"
         " *\n"
-        f" * 来源：chips/*.yaml ota_layout 节（{chip_id or 'chip'}）\n"
+        # ★ 注释里不能出现 "chips/*.yaml" 这种写法：'/*' 出现在 C 注释内部
+        #   会触发 -Wcomment，而这个头被 -include 塞进每个翻译单元 —— 一个
+        #   无害的文档字样会让整轮构建刷几十条警告（实测 55/55 每个文件一条）。
+        f" * 来源：chips 包内 *.yaml 的 ota_layout 节（{chip_id or 'chip'}）\n"
         " * 由 services/elab/ota_layout.py 在构建期生成（方案 A/M1 单源化），\n"
         " * 经 inject.cmake -include 强制每个 C 翻译单元最先包含；\n"
         " * port 头 ota_layout_*.h 的同名宏带 #ifndef 守卫，本文件的值赢。\n"

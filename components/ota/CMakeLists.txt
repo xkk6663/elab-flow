@@ -39,6 +39,7 @@ set(OTA_CORE_SOURCES
 
 if(OTA_VARIANT STREQUAL "boot")
     list(APPEND OTA_CORE_SOURCES core/ota_boot_flow.c)     # boot 状态机场景层
+    list(APPEND OTA_CORE_SOURCES core/ota_ymodem.c)        # 备用收固件通道（通用工具直发）
 endif()
 
 add_library(ota_core STATIC ${OTA_CORE_SOURCES})

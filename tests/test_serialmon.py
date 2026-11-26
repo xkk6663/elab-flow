@@ -85,13 +85,13 @@ class Base(unittest.TestCase):
                                           "hint": ""})
         sm.tp = types.SimpleNamespace(
             resolve=lambda cfg, name, *, port="", baud=0, line=None,
-            transport="", net=None: types.SimpleNamespace(
+            transport="", net=None, rtt=None: types.SimpleNamespace(
                 kind="serial", label=self._resolved,
                 port_spec=port or "COM9", baud=baud or 115200,
-                line=real_sp.LineConfig(), net={},
+                line=real_sp.LineConfig(), net={}, rtt=rtt or {},
                 reason="" if self._resolved else "没选到口",
                 errors=(), ports=(), backend="fake"),
-            open=lambda t, for_write=False: self.io)
+            open=lambda t, for_write=False, **kw: self.io)
         self._resolved = "COM9"
         self.cfg = Config(str(ROOT))
 
@@ -671,6 +671,64 @@ class FrameStats(ProfileBase):
         self.assertEqual(d["reasons"]["unknown_id"], 1)
         st = sm.frame_stats(10)
         self.assertEqual(st["unknown_id"], 1)
+
+
+class FieldErrs(ProfileBase):
+    """B7 字段位图：field 错误按字段名细分，帧内精确定位"哪个通道坏"。
+
+    载体：**变长短帧**（真实场景——设备少发了 payload）。profile 用
+    length_field 声明变长、sum8 校验（1 字节），字段 val 在 offset 3；
+    设备只发 4 字节最短帧时帧本身合法（头/长/校验全对），
+    但 val 读不到 → field 错误，帧不丢。
+    """
+
+    BAD_PROFILE = {
+        "id": "t-bad", "label": "变长短帧", "kind": "binary",
+        "frame": {"head_hex": "A5 5A",
+                  "length_field": {"offset": 2, "type": "u8"}},
+        "checksum": {"kind": "sum8"},
+        "fields": [{"name": "val", "offset": 3, "type": "u16", "endian": "le"}],
+    }
+
+    def setUp(self):
+        super().setUp()
+        r = sf.save(self.cfg, "p1", 1, self.BAD_PROFILE)  # rev 1：上一份把 rev 推到 1
+        self.assertTrue(r["ok"], r)
+
+    def _var_frame(self, payload: bytes = b"") -> bytes:
+        """head(2)+len(1)+payload + sum8(1)，len 字节 = 帧总长；无尾。"""
+        body = b"\xA5\x5A" + bytes([3 + 1 + len(payload)]) + payload
+        return body + bytes([sum(body) & 0xFF])
+
+    def test_field_errs_are_attributed_per_field(self):
+        self.assertTrue(self.open()["ok"])
+        self.use_profile("t-bad")
+        good = self._var_frame(int(0x1234).to_bytes(2, "little"))   # val 在界内
+        short = self._var_frame()                                    # 5 字节：val 越界
+        self.assertEqual(len(short), 4)
+        self.io.rx.append(good + short)
+        self.wait_for(lambda: sm.status()["decode"]["total_frames"] >= 2,
+                      what="两帧（帧好，字段坏）")
+        d = sm.status()["decode"]
+        # 帧没丢：字段坏 ≠ 帧坏（区别于 checksum/unknown_id 的整帧丢弃）
+        self.assertEqual(d["total_frames"], 2)
+        self.assertEqual(d["reasons"]["field"], 1)       # 只有短帧坏
+        self.assertEqual(d["field_errs"], {"val": 1})    # ★ 按字段名归因
+        recs = d["records"]
+        self.assertEqual(recs[0]["fields"]["val"], 0x1234)      # 好帧照常解出
+        self.assertEqual(recs[1]["fields"]["val"], None)        # 坏字段置 None
+        self.assertNotIn("field_errs", recs[0])                 # 好帧不带此键
+        self.assertEqual(recs[1]["field_errs"], ["val"])        # 帧内定位
+        st = sm.frame_stats(10)
+        self.assertEqual(st["field_errs"], {"val": 1})
+
+    def test_field_errs_default_shape(self):
+        self.assertTrue(self.open()["ok"])
+        self.use_profile("t-bad")
+        self.io.rx.append(self._var_frame(int(0x1234).to_bytes(2, "little")))
+        self.wait_for(lambda: sm.status()["decode"]["total_frames"] >= 1, what="一帧")
+        # 无会话时的空快照也带这个键：消费方不用判键
+        self.assertIn("field_errs", sm.frame_stats(5))
 
     def test_stats_without_session_and_window_clamped(self):
         r = sm.frame_stats(5)

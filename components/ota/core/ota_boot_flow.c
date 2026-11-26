@@ -27,6 +27,7 @@
 #include "ota_flash_hal.h"
 #include "ota_boot_port.h"      /* OtaJump_ToApp / OtaKey_IsPressed / OtaDelay_Ms / OtaSystemReset */
 #include "ota_bank.h"           /* OTA_SLOT_COUNT 缺省 1；双槽 API 自带条件编译 */
+#include "ota_ymodem.h"         /* 备用收固件通道：通用工具能直发（不改原协议） */
 
 /* ============================================================
  * 内部态（源工程 main.c 的 G_* 全局，此处收编）
@@ -178,6 +179,267 @@ static void Boot_EraseAppAndReset(void)
     s_ExpectedCRC = 0;  /* 新一轮升级：预期 CRC 由主机重发（元数据帧） */
 }
 
+/**
+ * @brief YMODEM 备用入口：收一个文件 → 落槽 → 记状态 → 复位（成功不返回）
+ *
+ * ★ 与帧协议路径**共用同一套完成语义**（状态字 / bank 记录 / OFFSET 清零 /
+ *   复位时机），差别只在"字节从哪来、怎么校验"。分叉一套完成逻辑会让同一块
+ *   Flash 出现两套判据 —— 一条路说成功、另一条说没升，是最难查的一类事故。
+ *
+ * @param first 调用方已读到的包头首字节（SOH/STX）
+ */
+static void Boot_TryYmodem(uint8_t first)
+{
+    OtaYmodemResult r;
+    uint32_t dst;
+    uint32_t cap;
+
+#if OTA_SLOT_COUNT > 1
+    /* ★ YMODEM = 救砖/通用工具通道：**直写当前 ACTIVE 槽**，写完在同址运行。
+     *
+     * 为什么不写 INACTIVE 槽（与私有帧协议相反）：
+     *   双槽要求"每个槽各有一份按各自地址链接的 bin"。本工程只产出一份
+     *   （链接在 0x08010000）。把它写进槽 B(0x08040000) 再跳过去，槽 B 的
+     *   向量表里 Reset_Handler 仍是绝对的 0x0801xxxx —— 实测复现：CPU 一头
+     *   扎回槽 A 跑老固件，pc 落在槽 A 内部，串口照常有心跳。**"升级成功"
+     *   其实是假的**，比失败危险得多。
+     *   所以这里先落一个硬判据（见下方 reset 向量检查），并且只做"同址覆盖"
+     *   —— YMODEM 没有续传、没有试运行、没有回滚资本，直写是它唯一诚实的语义。
+     */
+    Bank_Get(&s_BankRec);                              /* 上电未读过，先取一次 */
+    s_TargetSlot = s_BankRec.active;
+#endif
+    dst = Target_Addr();
+    cap = Target_Size();
+
+    printf("\r\n=== YMODEM receive (target 0x%08lX, cap %luK) ===\r\n",
+           (unsigned long)dst, (unsigned long)(cap / 1024));
+
+    if (!OtaYmodem_Receive(g_Transport, dst, cap, first, 3000u, &r)) {
+        /* 失败一律回到帧协议主循环：不清状态、不复位、不动 ACTIVE 槽 */
+        printf("=== YMODEM failed (err=%u, written=%lu/%lu), back to frame protocol ===\r\n",
+               (unsigned)r.err, (unsigned long)r.written, (unsigned long)r.size);
+        /* 把人需要知道的下一步说清楚：这些错误码各自意味着完全不同的处置 */
+        switch (r.err) {
+        case OTA_YMODEM_ERR_IMAGE:
+            printf("    image is linked for another slot — build one for 0x%08lX\r\n",
+                   (unsigned long)dst);
+            break;
+        case OTA_YMODEM_ERR_VERIFY:
+            printf("    flash read-back mismatched — the part may be worn; "
+                   "send again, or erase+fulla-flash from debugger\r\n");
+            break;
+        case OTA_YMODEM_ERR_SIZE:
+            printf("    file too large for this slot (%lu > %lu)\r\n",
+                   (unsigned long)r.size, (unsigned long)cap);
+            break;
+        default:
+            break;
+        }
+        return;
+    }
+
+    /* 启动可行性判据：Reset 向量必须落在**刚写的这个槽**内。
+     * 落不进去 = 这份 bin 不是按本槽地址链接的，跳过去只会跑另一槽的代码。
+     * 宁可当场拒绝（保留旧状态，人还能重发），也不留一个假成功。 */
+    {
+        uint32_t rv = *(const volatile uint32_t *)(dst + 4u);
+        if (rv < dst || rv >= dst + cap) {
+            printf("=== YMODEM REJECT: reset vector 0x%08lX outside 0x%08lX..0x%08lX ===\r\n",
+                   (unsigned long)rv, (unsigned long)dst, (unsigned long)(dst + cap));
+            printf("    this image is linked for another slot; build one for this address\r\n");
+            return;
+        }
+    }
+
+    printf("=== YMODEM done: %s, %lu bytes, CRC32 0x%08lX (verified=%u, readback 0x%08lX) ===\r\n",
+           r.name, (unsigned long)r.written, (unsigned long)r.crc32,
+           (unsigned)r.verified, (unsigned long)r.verify_crc32);
+    /* 把"花在 Flash 上多少毫秒"直接报出来：吞吐不满意时，第一件事就是分清
+       "串口慢"还是"Flash 慢"。115200 下 1K 包线上时间 89ms，若 flash_ms/包
+       远小于 (实测 ACK 延迟 - 89ms)，那瓶颈就不在编程。 */
+    printf("[ymodem] flash time: %lu ms (%lu bytes, %lu B/ms)\r\n",
+           (unsigned long)r.flash_ms, (unsigned long)r.written,
+           (unsigned long)(r.flash_ms ? (r.written / r.flash_ms) : 0u));
+    OFFSET_Init();          /* YMODEM 不做续传：清偏移，下次仍从 0 开始 */
+#if OTA_SLOT_COUNT > 1
+    /* 直写 ACTIVE：不置 pending/trial（那是试运行语义，YMODEM 不参与），
+       只把 bank 记录刷成"active=本槽、无 pending"，复位后直接跑新固件。 */
+    s_BankRec.active  = s_TargetSlot;
+    s_BankRec.pending = OTA_BANK_PENDING_NONE;
+    s_BankRec.trial   = 0;
+    /* 前面刚用 WritePacket 写过整片 Flash，SR 里可能残留 PGPERR/PGSERR：
+       不清掉的话下面写 bank 记录会走 HAL_FLASH_Program 的早退分支，静默丢写
+       （表现为"YMODEM done"打出来了，复位后状态区还是 0xFFFFFFFF）。 */
+    OtaFlashHal_ClearFlags();
+    Bank_Set(&s_BankRec, STATE_RUNNING);
+    UPGRADE_SetState(STATE_RUNNING);
+    printf("Bank: active=%u pending=none (YMODEM direct-write, no rollback)\r\n",
+           (unsigned)s_BankRec.active);
+#else
+    UPGRADE_SetState(STATE_RUNNING);
+#endif
+    printf("Reset to run APP.\r\n");
+    OtaDelay_Ms(50);        /* 排空 UART，避免最后一行被复位截断 */
+    OtaSystemReset();
+    while (1) { /* 不可达 */ }
+}
+
+void OtaBootFlow_EnterYmodem(void)
+{
+#if OTA_SLOT_COUNT > 1
+    /* 与上电路径同源：ACTIVE 槽就是落点，别在两条入口里各判一次 */
+    Bank_Get(&s_BankRec);
+    s_TargetSlot = s_BankRec.active;
+#endif
+    Boot_TryYmodem(0);      /* first=0：自己先发 'C' 再等头包 */
+}
+
+/**
+ * @brief 2 秒升级邀请窗口（RUNNING 分支用）
+ *
+ * 返回 1 = 收到私有帧协议的触发信号（调用方去擦除并进主循环）；
+ * 返回 0 = 窗口内无人应答（调用方跳 APP）。
+ * YMODEM 成功时 Boot_TryYmodem 内部复位，不会返回。
+ *
+ * ★ 擦片（状态区全 0xFF）同样会走到这里：FlashStore_ReadRange 的缺省值就是
+ *   STATE_RUNNING，所以"全 0xFF"读出来就是 RUNNING，走的是本分支。
+ *   default 分支只兜"写了非法值"这种真损坏，不需要再开一次窗口。
+ */
+/**
+ * @brief 读一次输入：按键 / 私有帧协议触发 / YMODEM 包头
+ *
+ * 抽出来是因为邀请窗口出现了两种时长（2 秒常规、30 秒 RTT 预约），
+ * 两份重复的字节分派逻辑迟早会分叉 —— 一处认 SOH、一处忘了认，就会变成
+ * "某种入口下 YMODEM 永远进不去"。
+ *
+ * @return 1 = 收到私有帧协议触发（调用方去擦除并进主循环）
+ */
+static uint8_t Boot_PollInput(void)
+{
+    uint8_t detected = OtaKey_IsPressed();
+    if (!detected && g_Transport->available() > 0) {
+        uint8_t byte;
+        /* 清空 RX 缓冲区，直到遇到 '!'、帧头 0xAA 或 YMODEM 包头 */
+        while (g_Transport->available() > 0) {
+            g_Transport->read(&byte);
+            if (byte == '!' || byte == 0xAA) {
+                detected = 1;
+                break;
+            }
+            if (byte == 0x01 || byte == 0x02) {   /* SOH / STX */
+                Boot_TryYmodem(byte);             /* 成功不返回 */
+                break;                            /* 失败：回帧协议 */
+            }
+        }
+    }
+    return detected;
+}
+
+/** RTT 预约的"长等待 YMODEM"标记（与 components/rtt 的邮筒常量一致） */
+#define BOOT_MB_YMODEM 0x594D4F44ul
+
+/*: 上电默认邀请窗口：只够"人正好在按复位并已点开始发送"。 */
+#define OTA_BOOT_SHORT_WAIT_MS   2000
+
+/*: RTT `ota` 命令预约后的窗口：**上限**，见到第一个字节立刻结束。
+ *
+ *  60s 的由来（实测）：`elab rtt send "ota"` 这条命令自身要 ~5s（起停 openocd
+ *  + 停核读 + 回显），人再切一条命令起 `xfer send` 又是几秒；30s 版本实测
+ *  出现过"探针连上去时窗口刚好走完，只能干等 100s 超时"。
+ *  加长**没有代价**：窗口一收到 SOH/STX 就返回，真发数据时一秒都不多等；
+ *  代价只有"点了 ota 却没发文件时，这次上电多等 55s 才进 APP"。 */
+#define OTA_BOOT_YMODEM_WAIT_MS  60000
+
+/**
+ * @brief 取启动请求（弱引用：没接 rtt 组件时链接为 0，本函数返回 0）
+ *
+ * 为什么用弱符号而不是 include：ota 是不依赖 rtt 的通用组件（AT32/STM32F1
+ * 都可能不用 RTT），硬依赖会让它在别的工程里必须多接一个组件。
+ */
+static uint32_t Boot_TakeRttRequest(void)
+{
+    extern uint32_t ElabRtt_TakeBootRequest(void) __attribute__((weak));
+    if (ElabRtt_TakeBootRequest == 0) {
+        return 0u;
+    }
+    return ElabRtt_TakeBootRequest();
+}
+
+/**
+ * @brief 2 秒升级邀请窗口（RTT 预约时为 30 秒）
+ *
+ * 返回 1 = 收到私有帧协议的触发信号（调用方去擦除并进主循环）；
+ * 返回 0 = 窗口内无人应答（调用方跳 APP）。
+ * YMODEM 成功时 Boot_TryYmodem 内部复位，不会返回。
+ *
+ * ★ 擦片（状态区全 0xFF）同样会走到这里：FlashStore_ReadRange 的缺省值就是
+ *   STATE_RUNNING，所以"全 0xFF"读出来就是 RUNNING，走的是本分支。
+ *   default 分支只兜"写了非法值"这种真损坏，不需要再开一次窗口。
+ */
+static uint8_t Boot_InviteWindow(void)
+{
+    /* ★ APP 里 `elab rtt send "ota"` 会写一个 BOOT/YMOD 邮筒再复位。
+       读到它就把窗口拉到 30 秒：手工"先点复位、再去点发送"永远抢不过
+       那 2 秒，而这不是使用者的问题，是入口设计的问题。 */
+    uint8_t long_wait = (Boot_TakeRttRequest() == BOOT_MB_YMODEM) ? 1u : 0u;
+    /* ★ 60 秒而不是 30 秒（2026-11-26 实测）：
+       RTT 触发那条链路上，`elab rtt send "ota"` **自己**就要 ~30s
+       （openocd 起停 + 停核轮询 + 回显窗口 + 关会话），等它退出、人再切到
+       另一条命令起 `xfer send`，30 秒窗口已经所剩无几 —— 实测探针连上去时
+       窗口刚好走完，只能干等 100s 超时。
+       窗口长一点**没有代价**：Boot_PollInput 见到 SOH/STX 立刻返回，真有人
+       发数据时一秒都不会多等；空等的代价只是"下次上电少 30s 进 APP"，
+       而这本来就只在人明确点了 `ota` 的时候发生。 */
+    const int total_ms = long_wait ? OTA_BOOT_YMODEM_WAIT_MS : OTA_BOOT_SHORT_WAIT_MS;
+
+    printf("\r\n=== Bootloader Ready ===\r\n");
+    if (long_wait) {
+        printf("RTT request: long YMODEM listen for %ds (no need to race the window)\r\n",
+               total_ms / 1000);
+    } else {
+        printf("Press KEY or send \"!!!!!\" within 2s to enter upgrade mode...\r\n");
+    }
+    /* ★ 提示语里**绝对不能出现字面 'C'**：主机侧的握手就是"看到 0x43 才发头包"，
+       一句话里带个 'C' 会让我们在自己还没进接收循环时被喂进一个头包 ——
+       实测表现是主机干等 200s、boot 已在跑却再也不应答。 */
+    printf("(or start a YMODEM send now; boot is inviting)\r\n");
+
+    for (int ms = 0; ms < total_ms; ms += 100) {
+        OtaDelay_Ms(100);
+        if ((ms % 300) == 0) {
+            /* YMODEM 邀请：通用工具（sb / elab xfer send）只认这个 'C'。
+               私有帧协议的主机会把它当噪声丢掉（收到后 reset_input_buffer），
+               所以两条入口互不干扰。 */
+            g_Transport->write('C');
+        }
+        if (long_wait && (ms % 5000) == 4900) {
+            /* 长等待要让人知道还活着，否则 30 秒静默看起来就是死机 */
+            printf("[boot] still listening: %ds left\r\n", (total_ms - ms) / 1000);
+        }
+        if (Boot_PollInput()) {
+            return 1u;
+        }
+    }
+    return 0u;
+}
+
+/**
+ * @brief 邀请窗口命中后的共同收尾：擦 APP、清偏移、丢弃触发后的残留字节
+ */
+static void Boot_EnterUpgrade(void)
+{
+    printf("Signal detected, entering upgrade mode...\r\n");
+    Boot_EraseAppAndReset();
+    s_FlashWriteOffset = 0;
+    {
+        uint8_t dummy;
+        while (g_Transport->available() > 0) {
+            g_Transport->read(&dummy);
+        }
+    }
+}
+
 void OtaBootFlow_CheckState(void)
 {
     UpgradeState state = UPGRADE_GetState();
@@ -277,6 +539,14 @@ void OtaBootFlow_CheckState(void)
             s_FlashWriteOffset = done_bytes;
         } else {
             printf("\r\n=== No valid resume point, starting fresh... ===\r\n");
+            /* ★ 先给通用工具一个入口（2026-11-26 实测教训）。
+               "状态还在 UPGRADING、却没有可续传的偏移" 通常意味着上次升级传到
+               一半主机就跑了/掉电了。此时人手上可能只有 sb / elab xfer send ——
+               若不给窗口，YMODEM 这条通道在**最需要它的时候恰好不存在**，
+               只能拆机接调试器。实测就是这样卡住的：状态停在 0xA5A5A5A2，
+               上电直接进私有协议主循环，串口只打 [alive]。
+               窗口内收到 '!' 也照旧走私有协议（返回值不改变后续擦除路径）。 */
+            (void)Boot_InviteWindow();
             Boot_EraseAppAndReset();
         }
         break;
@@ -289,37 +559,9 @@ void OtaBootFlow_CheckState(void)
             Boot_HandlePendingJump(&s_BankRec);     /* 不返回 */
         }
 #endif
-        printf("\r\n=== Bootloader Ready ===\r\n");
-        printf("Press KEY or send \"!!!!!\" within 2s to enter upgrade mode...\r\n");
-        for (int i = 0; i < 20; i++) {             /* 2 秒窗口，等待主机发 !!!!! */
-            OtaDelay_Ms(100);
-
-            uint8_t detected = OtaKey_IsPressed();
-            if (!detected && g_Transport->available() > 0) {
-                uint8_t byte;
-                /* 清空 RX 缓冲区，直到遇到 '!' 或帧头 0xAA */
-                while (g_Transport->available() > 0) {
-                    g_Transport->read(&byte);
-                    if (byte == '!' || byte == 0xAA) {
-                        detected = 1;
-                        break;
-                    }
-                }
-            }
-
-            if (detected) {
-                printf("Signal detected, entering upgrade mode...\r\n");
-                Boot_EraseAppAndReset();
-                s_FlashWriteOffset = 0;
-                /* 丢弃触发信号之后的残留字节 */
-                {
-                    uint8_t dummy;
-                    while (g_Transport->available() > 0) {
-                        g_Transport->read(&dummy);
-                    }
-                }
-                break;
-            }
+        if (Boot_InviteWindow()) {
+            Boot_EnterUpgrade();
+            break;
         }
         printf("No upgrade request, jumping to APP...\r\n");
         OtaJump_ToApp(ota_app_start());
@@ -337,11 +579,11 @@ void OtaBootFlow_CheckState(void)
         OtaFlashHal_ErasePage(UPGRADE_STATE_ADDR);
         OtaFlashHal_Lock();
         UPGRADE_SetState(STATE_RUNNING);
+        /* 状态区全 0xFF（擦片/工厂首启）本来就等于 RUNNING —— FlashStore_ReadRange
+           的缺省值就是它，走的是上面的 STATE_RUNNING 分支，YMODEM 窗口自然可用。
+           default 只兜"写了非法值"这种真损坏，这里不必再开一次窗口。 */
         printf("\r\n=== Bootloader Ready ===\r\n");
-        printf("Press KEY or send \"!!!!!\" within 2s to enter upgrade mode...\r\n");
-        /* 与 STATE_RUNNING 相同的 2s 窗口（复用下方逻辑不值得重复代码）：
-           直接落穿会破坏 switch 结构，故在窗口前提前跳转 ——
-           工厂首启无升级请求是唯一常态。 */
+        printf("Press key or send \"!!!!!\" within 2s to enter upgrade mode...\r\n");
         OtaJump_ToApp(ota_app_start());
         break;
     }

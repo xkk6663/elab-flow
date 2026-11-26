@@ -204,6 +204,8 @@ class _Session:
         #: ``serialtransport.resolve`` 生成；单测可注入假 IO（FakeIO 抛 TransportLost）。
         self.opener = opener
         self.backend = ""
+        #: 实际扩到的 OS RX 队列（0 = 未扩；见 serialport.RX_QUEUE_BYTES）
+        self.rx_queue = 0
         self.epoch = epoch
         self.opened_by = opened_by
         self.allow_agent_write = allow_agent_write
@@ -262,6 +264,7 @@ class _Session:
         self.dec_error: str | None = None
         # ── 帧级健康度（P3.1）：错误分类 + 每 variant 计数 ──
         self.dec_reasons: dict = {k: 0 for k in codec.ERROR_KINDS}
+        self.dec_field_errs: dict = {}      # B7：field 错误按字段名细分
         self.dec_ck_fail = 0
         self.dec_unknown_id = 0
         self.variant_events: deque = deque(maxlen=RATE_MAX_EVENTS)
@@ -303,6 +306,7 @@ class _Session:
 
     def _start_reader(self) -> None:
         self.backend = self.io.backend
+        self.rx_queue = getattr(self.io, "rx_queue", 0)
         self.stop = threading.Event()
         self.alive = True
         self.thread = threading.Thread(target=self._reader, name="serialmon",
@@ -435,6 +439,7 @@ class _Session:
             except Exception:                    # noqa: BLE001
                 pass
             self.backend = new_io.backend
+            self.rx_queue = getattr(new_io, "rx_queue", 0)
             self.down_s = round(time.time() - self._lost_at, 1)
             self._lost_at = 0.0
             self.conn += 1
@@ -664,6 +669,10 @@ class _Session:
             if n:
                 self.dec_reasons[key] = self.dec_reasons.get(key, 0) + int(n)
                 self.err_events.append((t_us, key, int(n)))
+        # B7：field 错误按字段名细分（"帧好但某通道坏"的精确定位）
+        for key, n in (res.get("field_errs") or {}).items():
+            if n:
+                self.dec_field_errs[key] = self.dec_field_errs.get(key, 0) + int(n)
         self.dec_ck_fail = self.dec_reasons.get("checksum", 0)
         self.dec_unknown_id = self.dec_reasons.get("unknown_id", 0)
         if res.get("fields"):
@@ -715,6 +724,7 @@ class _Session:
                 "records": list(self.dec_records),
                 "skipped": self.dec_skipped,
                 "reasons": dict(self.dec_reasons),
+                "field_errs": dict(self.dec_field_errs),
                 "variants": dict(self.variant_totals),
                 "pending_bytes": len(self.dec_pending),
                 "covered": self.dec_covered,
@@ -746,6 +756,7 @@ class _Session:
             self.dec_channels = 0
             self.dec_error = None
             self.dec_reasons = {k: 0 for k in codec.ERROR_KINDS}
+            self.dec_field_errs = {}
             self.dec_ck_fail = 0
             self.dec_unknown_id = 0
             self.variant_totals.clear()
@@ -825,16 +836,41 @@ class _Session:
         return names
 
     def _cap_match_bytes(self, data: bytes) -> bool:
+        """原始字节触发：**跨批次**匹配（保留 needle-1 字节的尾窗）。
+
+        ★ 为什么必须跨批：触发是按"读线程拿到的这一批"匹配的，而一批的边界
+          由源决定。串口一次通常够一整行，**RTT 不一样** —— 它按 20ms 轮询
+          取增量，一行日志很可能被拆成 ``[alive]`` + `` tick=3\\n`` 两批；
+          只看单批就会出现"固件明明打了、布防就是不命中"（实测抓出）。
+          跨批尾窗对串口同样正确，只是以前没暴露。
+        """
         cap = self.cap or {}
         tr = cap.get("trigger") or {}
         pat = tr.get("pattern")
         if not pat:
             return False
-        try:
-            needle = bytes.fromhex("".join(str(pat).split()).replace("0x", ""))
-        except ValueError:
+        needle = cap.get("_needle")
+        if needle is None:
+            try:
+                needle = bytes.fromhex("".join(str(pat).split()).replace("0x", ""))
+            except ValueError:
+                needle = b""
+            cap["_needle"] = needle
+        if not needle:
             return False
-        return bool(needle) and needle in data
+        tail = cap.get("_pat_tail") or b""
+        hay = tail + bytes(data)
+        idx = hay.find(needle)
+        hit = idx >= 0
+        if hit:
+            # 命中起点落在上一批的尾巴里 = 这个 pattern 被拆成了两批。
+            # 只交出 **needle 自己的前半截**（hay[idx:len(tail)]），不要把
+            # 上一批的其它尾巴字节一起塞进来 —— 那会让录制文件里凭空多出
+            # 一段"命中现场以外"的字节（既有用例抓出：多了一个 '\n'）。
+            cap["_pat_lead"] = hay[idx:len(tail)] if idx < len(tail) else b""
+        keep = len(needle) - 1
+        cap["_pat_tail"] = hay[-keep:] if keep > 0 else b""
+        return hit
 
     def _cap_write(self, rec: dict) -> None:
         cap = self.cap
@@ -919,27 +955,36 @@ class _Session:
         cap = self.cap
         if not cap or not cap["active"]:
             return
-        rec = {"seq": seq, "t_us": t_us, "dir": direction,
-               "bytes_b64": base64.b64encode(data).decode("ascii")}
         tr = cap.get("trigger")
         if tr and not cap.get("triggered"):
             if self._cap_match_bytes(data):
+                lead = cap.pop("_pat_lead", b"") or b""
+                if lead:
+                    # 跨批命中：把上一批的尾巴并进这一条，**不新增一条假记录**
+                    # （seq 只增一次，回放侧不用为"半截"写特例）。
+                    data = lead + bytes(data)
+                rec = {"seq": seq, "t_us": t_us, "dir": direction,
+                       "bytes_b64": base64.b64encode(data).decode("ascii")}
                 self._cap_fire("pattern", t_us)
-            else:
-                pre = cap["pre"]
-                pre.append(rec)
-                # 预录按**字节**封顶（帧数不是度量：一批可能是 1 字节也可能是 4 KiB）
-                #
-                # 「按字段/第 N 帧」触发是**解码之后**才知道的 —— 命中那一批
-                # 字节在此之前已经进过这里。所以这类触发至少保 1 批：否则命中
-                # 的现场被自己丢掉，文件里只剩一条标记，事故现场等于被删了。
-                keep_min = 1 if (tr.get("field") or tr.get("frame_index")) else 0
-                total = sum(len(x["bytes_b64"]) * 3 // 4 for x in pre)
-                while len(pre) > keep_min and total > cap["pre_bytes"]:
-                    total -= len(pre[0]["bytes_b64"]) * 3 // 4
-                    pre.popleft()
+                self._cap_write(rec)
                 return
-        self._cap_write(rec)
+            rec = {"seq": seq, "t_us": t_us, "dir": direction,
+                   "bytes_b64": base64.b64encode(data).decode("ascii")}
+            pre = cap["pre"]
+            pre.append(rec)
+            # 预录按**字节**封顶（帧数不是度量：一批可能是 1 字节也可能是 4 KiB）
+            #
+            # 「按字段/第 N 帧」触发是**解码之后**才知道的 —— 命中那一批
+            # 字节在此之前已经进过这里。所以这类触发至少保 1 批：否则命中
+            # 的现场被自己丢掉，文件里只剩一条标记，事故现场等于被删了。
+            keep_min = 1 if (tr.get("field") or tr.get("frame_index")) else 0
+            total = sum(len(x["bytes_b64"]) * 3 // 4 for x in pre)
+            while len(pre) > keep_min and total > cap["pre_bytes"]:
+                total -= len(pre[0]["bytes_b64"]) * 3 // 4
+                pre.popleft()
+            return
+        self._cap_write({"seq": seq, "t_us": t_us, "dir": direction,
+                         "bytes_b64": base64.b64encode(data).decode("ascii")})
 
     def _cap_close(self, cap: dict) -> None:
         """收口（幂等）。调用方已持 dlock。"""
@@ -1102,6 +1147,7 @@ class _Session:
                 "variants": variants,
                 "variant_totals": dict(self.variant_totals),
                 "reasons": dict(self.dec_reasons),
+                "field_errs": dict(self.dec_field_errs),
                 "checksum_fail": self.dec_ck_fail,
                 "unknown_id": self.dec_unknown_id,
                 "error_rate": round(bad / max(1, total + bad), 4),
@@ -1213,13 +1259,22 @@ def _snapshot(s: _Session | None) -> dict:
         now = time.time()
         now_us = int(now * 1_000_000)
         down_s = (round(now - s._lost_at, 1) if s._lost_at else s.down_s)
+        # RTT（C38）：面板要能看见"控制块落在哪、用的是哪种定位、有没有停核"，
+        # 否则出了"没日志"只能靠命令行复现。
+        rtt_view = dict(s.target.rtt) if (s.target and s.target.rtt) else {}
+        loc = getattr(s.io, "loc", None)
+        if loc is not None:
+            rtt_view["located"] = loc.as_dict()
+            rtt_view["needs_halt"] = bool(getattr(s.io, "needs_halt", False))
         return {"active": s.state in ("live", "reconnecting", "suspended"),
                 "state": s.state, "project": s.project, "port": s.port,
                 "baud": s.baud, "backend": s.backend, "seq": s.seq,
+                "rx_queue": s.rx_queue,
                 "line": s.line.as_dict(), "line_text": s.line.text,
                 "kind": s.kind, "port_spec": s.port_spec,
                 # 网络传输（M4）：kind != serial 时这里是本次会话的绑定/目标
                 "net": dict(s.target.net) if s.target else {},
+                "rtt": rtt_view,
                 "control": dict(s.control),
                 "conn": s.conn, "reconnects": s.reconnects,
                 "down_s": down_s, "port_changed": s.port_changed,
@@ -1286,6 +1341,7 @@ def open_session(cfg: Config, project: str, *, port: str = "", baud: int = 0,
                  allow_agent_write: bool = False, decoder: str = "",
                  line=None, reconnect=None, log_profile: str = "",
                  transport: str = "", net: dict | None = None,
+                 rtt: dict | None = None,
                  log=print) -> dict:
     """打开（或拒绝重复打开）监视会话。返回值可直接 JSON 化。
 
@@ -1336,7 +1392,7 @@ def open_session(cfg: Config, project: str, *, port: str = "", baud: int = 0,
             return {"ok": False,
                     "error": f"串口后端不可用（layer={caps['layer']}）：{caps.get('hint')}"}
         t = tp.resolve(cfg, project, port=port, baud=baud, line=line,
-                       transport=transport, net=net)
+                       transport=transport, net=net, rtt=rtt)
         if t.errors:
             return {"ok": False, "error": "传输配置不合法：" + "；".join(t.errors),
                     "port": t.label, "baud": t.baud,
@@ -1378,14 +1434,15 @@ def open_session(cfg: Config, project: str, *, port: str = "", baud: int = 0,
             """重开闭包：每次都重新解析（auto 会重新选口，显式口优先）。"""
             t2 = tp.resolve(cfg, project, port=t0.port_spec, baud=t0.baud,
                             transport=t0.kind, line=t0.line,
-                            net=dict(t0.net or {}) or None)
+                            net=dict(t0.net or {}) or None,
+                            rtt=dict(t0.rtt or {}) or None)
             if t2.errors:
                 raise OSError("传输配置不合法：" + "；".join(t2.errors))
             if not t2.label:
                 raise OSError(t2.reason or "端口名为空 —— 请先解析 serial.port")
-            return tp.open(t2, for_write=True), t2
+            return tp.open(t2, for_write=True, cfg=cfg, log=log), t2
 
-        io = tp.open(t, for_write=True)
+        io = tp.open(t, for_write=True, cfg=cfg, log=log)
         _EPOCH += 1
         sess = _Session(project, t.label, t.baud, io, epoch=_EPOCH,
                         opened_by=opened_by, lease_s=lease_s,
@@ -1629,6 +1686,7 @@ def frame_stats(window_s: float = 10.0) -> dict:
             "variants": {},
             "variant_totals": {},
             "reasons": {},
+            "field_errs": {},
             "checksum_fail": 0,
             "unknown_id": 0,
             "error_rate": 0.0,

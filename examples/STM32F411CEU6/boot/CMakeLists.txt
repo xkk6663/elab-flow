@@ -71,3 +71,8 @@ endif()
 include(${ELAB_ROOT}/components/components.cmake)
 elab_use_component(${CMAKE_PROJECT_NAME} ota VARIANT boot PLATFORM stm32f4
                    LAYOUT_HEADER ota_layout_f411.h CAP_BITMAP 0x3)
+
+# ── RTT：boot 阶段也要能看（这是 OTA 排障最缺的一段）───────────────
+# 与 APP 共用同一控制块地址：升级跳转前后主机不必重新定位，日志连续。
+# _write 里对 ElabRtt_Write 做弱引用镜像，未接 rtt 组件也不影响链接。
+elab_use_component(${CMAKE_PROJECT_NAME} rtt PLATFORM stm32f4)

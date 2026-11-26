@@ -43,8 +43,8 @@ class _Plan:
 class _FakeSession(DebugSession):
     """把 openocd/gdb 的**进程**替换掉，其余逻辑全部走真实实现。"""
 
-    def __init__(self, root, fake: FakeGdb):
-        super().__init__(_Plan(root), emit=lambda t, d: None)
+    def __init__(self, root, fake: FakeGdb, **kw):
+        super().__init__(_Plan(root), emit=lambda t, d: None, **kw)
         self._fake = fake
 
     def _validate(self) -> None:
@@ -86,6 +86,28 @@ class SessionFakeTest(unittest.TestCase):
         self.assertIn("monitor reset halt", joined)
         self.assertIn("-break-insert -t main", joined)
         self.assertIn("-exec-continue", joined)
+
+    def test_attach_skips_run_to_main(self):
+        """C38p：attach（"连上去看一眼/发一条命令"）不许跑 run-to-main。
+
+        为什么：attach 的前提就是固件**早已跑过** ``main``（在 FreeRTOS idle 里），
+        ``-break-insert -t main`` 永不命中 → 白等 ``wait_stop(15s)``。实测
+        ``open`` 17.2s 里 16s 花在这，每条 `elab rtt tail/send` 都要交一次。
+        """
+        self.fake.auto_stop = False            # 真实的 running 语义
+        sess = _FakeSession(self.root, self.fake,
+                            options={"attach": True, "load": False})
+        try:
+            sess.open()
+            joined = "\n".join(self.fake.commands)
+            self.assertIn("monitor halt", joined)        # 只暂停
+            self.assertNotIn("monitor reset halt", joined, "attach 不许复位")
+            self.assertNotIn("-target-download", joined, "attach 不许下载 ELF")
+            self.assertNotIn("-break-insert -t main", joined,
+                             "attach 不许跑 run-to-main（白等 15s）")
+            self.assertEqual(sess.state, "running", "attach 之后目标必须继续跑")
+        finally:
+            sess.close()
 
     def test_continue_then_interrupt(self):
         self.sess.open()

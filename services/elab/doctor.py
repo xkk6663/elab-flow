@@ -655,6 +655,39 @@ def check_toolchains(cfg: Config, rep: Report, names) -> None:
 
 
 # ── 对外入口 ──────────────────────────────────────────────────────
+def check_pack_generation(cfg: Config, rep: Report) -> None:
+    """本地由 ``elab pkg import-cmsis`` 生成的芯片 YAML，是否落后于生成器版本。
+
+    ★ 为什么放在 doctor：生成器换了映射规则后，用户手里的 YAML 不会自己变，
+      症状是"某字段算错了"而不是"报错"——这种东西必须有个例行入口能照出来。
+    ★ 只认带 ``generated-by`` 行的文件；``packs/official/**`` 是人手写的，
+      ``check_dir`` 会把它们归为"外部"，这里不打任何标记（既不 ok 也不 warn）。
+    """
+    from . import packimport as pi
+    from . import pkg as pkg_mod
+
+    try:
+        root = pkg_mod.install_root(cfg)
+    except Exception:                # noqa: BLE001 —— 没有安装目录就是没装包
+        return
+    if not root.is_dir():
+        return
+    # 包目录是两层（<vendor>/<platform>），也兼容扁平安装（<name>）
+    pack_dirs = sorted({p.parent for p in root.glob("*/chips")}
+                       | {p.parent for p in root.glob("*/*/chips")})
+    for pack_dir in pack_dirs:
+        info = pi.check_dir(pack_dir)
+        if info["stale"]:
+            rep.warn(f"packgen.{pack_dir.name}",
+                     f"{info['stale']} 个芯片 YAML 由旧版生成器产出（当前 {info['current']}）"
+                     f"，建议 `elab pkg import-cmsis --check {pack_dir}` 复核后重新生成")
+            continue
+        gen = [r for r in info["files"] if r["generated_by"] is not None]
+        if gen:
+            rep.ok(f"packgen.{pack_dir.name}",
+                   f"{len(gen)} 个生成型芯片 YAML 与生成器 v{info['current']} 一致")
+
+
 def run(cfg: Config, only: str | None = None, deep: bool = False,
         strict_lock: bool = False) -> Report:
     rep = Report()
@@ -674,6 +707,7 @@ def run(cfg: Config, only: str | None = None, deep: bool = False,
         if deep:
             deep_check(rep, plan)
     check_toolchains(cfg, rep, names)
+    check_pack_generation(cfg, rep)
 
     from . import lock as lock_mod
     lock_mod.check_into(rep, cfg, strict=strict_lock)

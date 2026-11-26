@@ -37,4 +37,12 @@ void OtaBootFlow_ProcessRX(void);
 /** 便捷循环：CheckState 后无限 ProcessRX（main.c 一行调用） */
 void OtaBootFlow_Run(void);
 
+/**
+ * @brief 立刻进入 YMODEM 接收（不经过上电邀请窗口）
+ *
+ * 供 RTT 命令 / 按键长按等"确定要升级"的入口调用：跳过 2 秒窗口的时序
+ * 竞态，直接发 'C' 等主机。成功内部复位（不返回），失败返回主循环。
+ */
+void OtaBootFlow_EnterYmodem(void);
+
 #endif /* OTA_BOOT_FLOW_H */

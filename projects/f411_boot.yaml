@@ -16,7 +16,7 @@ build:
   toolchain_file:  ${ELAB_ROOT}/toolchains/gcc.cmake
   project_include: ${ELAB_ROOT}/toolchains/inject.cmake
   linker_script:   ${root}/BOOT.ld          # 32K：S0+S1（0x08000000~0x08007FFF）
-  build_type: Debug
+  build_type: Release     # boot 受 32K 分区硬约束：-O0 会到 97%，-Os 留出 RTT + 校验的空间
   project_name: f411_boot
 
 artifacts:

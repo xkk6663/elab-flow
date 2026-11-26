@@ -50,6 +50,7 @@ import { AnsiTerminal, StreamTextDecoder } from './serial/ansiTerminal.ts'
 import type { TermLine } from './serial/ansiTerminal.ts'
 import type { SerialStream } from './serial/useSerialStream.ts'
 import type { TailLine } from './EvidenceTail.tsx'
+import { elabApi } from '../kernel-http/icd-client.ts'
 
 type ViewId = 'lines' | 'bytes' | 'terminal' | 'wave'
 type Dir = 'all' | 'rx' | 'tx'
@@ -433,6 +434,9 @@ export function SerialPane(props: SerialPaneProps): ReactNode {
   const [histIdx, setHistIdx] = useState(-1)
   const [fileBusy, setFileBusy] = useState(false)
   const fileRef = useRef<HTMLInputElement | null>(null)
+  /** 二进制文件直传（XMODEM/YMODEM）：与按行发送分开，走独立的 HTTP 二进制入口。 */
+  const [xferBusy, setXferBusy] = useState(false)
+  const xferRef = useRef<HTMLInputElement | null>(null)
   const [replay, setReplay] = useState<ReplayData | null>(null)
   const [replayErr, setReplayErr] = useState<string | null>(null)
   const replayRef = useRef<HTMLInputElement | null>(null)
@@ -946,6 +950,39 @@ export function SerialPane(props: SerialPaneProps): ReactNode {
       setNotice(`✓ 文件已按行发送 ${sent} 行 → ${file.name}${clipped ? `（只发前 ${MAX_FILE_LINES} 行）` : ''}`)
     },
     [running, writable, sendFormat, eol, stream],
+  )
+
+  /**
+   * YMODEM 直传：设备须**先**进入接收态（bootloader 窗口 / 固件命令），
+   * 面板不代劳——各家进引导态的方式不同，自动猜会变成"看着像成功、其实没进"。
+   * 与监视会话/闭环互斥由服务端裁定（C40e），这里只管禁用与如实展示结果。
+   */
+  const doXfer = useCallback(
+    async (e: any): Promise<void> => {
+      const file: File | undefined = e.currentTarget.files?.[0]
+      e.currentTarget.value = '' // 允许重复选同一个文件
+      if (file === undefined || running || !writable) return
+      setNotice(null)
+      setXferBusy(true)
+      try {
+        const r = await elabApi.serialXfer({
+          project, port, baud, file, name: file.name, proto: 'ymodem',
+        })
+        if (!r.ok) {
+          setNotice(`✗ ${file.name} 传输失败（${r.code ?? 'xfer-error'}）：${r.error ?? '未知原因'}`)
+          return
+        }
+        setNotice(
+          `✓ ${r.file ?? file.name} 已发出 ${r.size ?? file.size} B` +
+          ` · ${r.proto ?? 'ymodem'} · ${r.packets ?? '?'} 包 → ${r.port ?? port}`,
+        )
+      } catch (err) {
+        setNotice(`✗ 传输中断：${err instanceof Error ? err.message : String(err)}`)
+      } finally {
+        setXferBusy(false)
+      }
+    },
+    [running, writable, project, port, baud],
   )
 
   // ── 发送任务（定时发送 / 组件任务共用内核任务引擎）──────────────
@@ -1987,6 +2024,25 @@ export function SerialPane(props: SerialPaneProps): ReactNode {
             }}
           >
             {fileBusy ? '发送中…' : '文件'}
+          </button>
+          <input
+            ref={xferRef}
+            type="file"
+            onChange={(e: any) => void doXfer(e)}
+            style={{ display: 'none' }}
+          />
+          <button
+            type="button"
+            disabled={running || !writable || xferBusy}
+            onClick={() => xferRef.current?.click()}
+            title="YMODEM 直传二进制文件：设备须先进入接收态；传输期间与串口监视互斥"
+            style={{
+              ...chip,
+              opacity: running || !writable || xferBusy ? 0.5 : 1,
+              cursor: running || !writable || xferBusy ? 'not-allowed' : 'pointer',
+            }}
+          >
+            {xferBusy ? '传输中…' : 'YMODEM'}
           </button>
         </div>
       </form>

@@ -27,6 +27,7 @@ import type {
   DebugSourceResponse,
   DebugStackFrame,
   DebugSvdField,
+  DebugWriteGrant,
   DebugVarNode,
   DebugWatchItem,
 } from '../../../domain/debug.ts'
@@ -149,6 +150,7 @@ function DebugPane(props: DebugPaneProps): React.ReactElement | null {
       debugDisasm: (o) => src.debugDisasm({ ...o, debugSession: dsid }),
       debugEvaluate: (o) => src.debugEvaluate({ ...o, debugSession: dsid }),
       debugWrite: (o) => src.debugWrite({ ...o, debugSession: dsid }),
+      debugWriteGrant: (o) => src.debugWriteGrant({ ...o, debugSession: dsid }),
       debugWatch: (o) => src.debugWatch({ ...o, debugSession: dsid }),
       debugAudit: (o) => src.debugAudit({ ...o, debugSession: dsid }),
       debugPeripherals: (o) => src.debugPeripherals({ ...o, debugSession: dsid }),
@@ -181,6 +183,8 @@ function DebugPane(props: DebugPaneProps): React.ReactElement | null {
   const srcStopRef = useRef<HTMLDivElement | null>(null)
   const [bps, setBps] = useState<DebugBreakpoint[]>([])
   const [allowWrite, setAllowWrite] = useState(false)
+  /** 写权限凭据（谁在什么时候开的；MICU P2 遗留的展示项） */
+  const [writeGrant, setWriteGrant] = useState<DebugWriteGrant | null>(null)
   const [output, setOutput] = useState<OutputLine[]>([])
   const [bpKind, setBpKind] = useState<'func' | 'addr'>('func')
   const [bpLocation, setBpLocation] = useState('')
@@ -235,10 +239,31 @@ function DebugPane(props: DebugPaneProps): React.ReactElement | null {
     try {
       const r = await dbg.debugSession(sessionId)
       applySnap(r.session)
+      setWriteGrant(r.write_grant ?? null)
     } catch {
       /* 内核暂时读不到：保持旧快照，不阻塞面板 */
     }
   }, [applySnap, sessionId])
+
+  /** 授予/撤销写权限（MICU P2 遗留：凭据在 API 侧早就有，面板现在渲染 + 可操作）。 */
+  const [grantBusy, setGrantBusy] = useState(false)
+  const toggleWriteGrant = useCallback(async (): Promise<void> => {
+    if (grantBusy) return
+    setGrantBusy(true)
+    try {
+      const allow = writeGrant?.granted !== true
+      const r = await dbg.debugWriteGrant({ allow, sessionId })
+      setWriteGrant(r.write_grant)
+      setAllowWrite(r.allow_write)
+      pushOut(r.allow_write
+        ? '写权限已授予：写内存/寄存器/变量现在可用（一条审计）'
+        : '写权限已撤销：数据面回到只读')
+    } catch (e) {
+      setError(toPanelError(e, 'debug-write-grant-failed'))
+    } finally {
+      setGrantBusy(false)
+    }
+  }, [dbg, writeGrant, sessionId, grantBusy, pushOut])
 
   // ── 会话状态轮询（1.5s）：租约倒计时 / 别处已开 / 关闭后收尾 ──
   useEffect(() => {
@@ -247,7 +272,10 @@ function DebugPane(props: DebugPaneProps): React.ReactElement | null {
     const tick = async (): Promise<void> => {
       try {
         const r = await dbg.debugSession(sessionId)
-        if (!cancelled) applySnap(r.session)
+        if (!cancelled) {
+          applySnap(r.session)
+          setWriteGrant(r.write_grant ?? null)
+        }
       } catch {
         /* ignore */
       }
@@ -846,6 +874,50 @@ function DebugPane(props: DebugPaneProps): React.ReactElement | null {
               {STATE_TEXT[snap.state] ?? snap.state}
             </span>
             {` · ${OWNER_TEXT[snap.owner] ?? snap.owner}${lease ? ` · ${snap.lease_remaining_s}s` : ''}`}
+          </span>
+        )}
+        {snap !== null && (
+          <button
+            type="button"
+            disabled={grantBusy}
+            onClick={() => void toggleWriteGrant()}
+            title={writeGrant?.granted === true
+              ? `写权限已授予（${writeGrant?.source ?? ''}${writeGrant?.at ? ` · ${new Date(writeGrant.at * 1000).toLocaleTimeString()}` : ''}）。点击撤销（立即生效，回到只读）。`
+              : '写权限未授予：写内存/寄存器/变量被拒。点击以人类身份授予（记审计）。'}
+            style={{
+              marginLeft: '6px',
+              ...MONO,
+              fontSize: 'var(--elab-fs-xs)',
+              border: '1px solid var(--elab-border)',
+              borderRadius: 3,
+              background: 'transparent',
+              padding: '1px 8px',
+              cursor: grantBusy ? 'wait' : 'pointer',
+              color: writeGrant?.granted === true
+                ? 'var(--elab-status-ok)'
+                : 'var(--elab-fg-muted)',
+            }}
+          >
+            {grantBusy ? '…'
+              : writeGrant?.granted === true
+                ? `写权限·开${writeGrant?.actor ? `·${writeGrant.actor}` : ''}`
+                : '写权限·只读'}
+          </button>
+        )}
+        {/* 凭据可见化（MICU P2 遗留）：不只"开着"，还要看得出谁在何时开的。 */}
+        {writeGrant?.at !== undefined && (
+          <span
+            style={{
+              ...MONO,
+              fontSize: 'var(--elab-fs-xs)',
+              color: 'var(--elab-fg-muted)',
+            }}
+            title={writeGrant.reason ? `原因：${writeGrant.reason}` : undefined}
+          >
+            {` ${new Date(writeGrant.at * 1000).toLocaleTimeString()}`}
+            {` · ${writeGrant.source === 'explicit:grant' ? '手动授予'
+                : writeGrant.source === 'explicit:revoke' ? '手动撤销'
+                  : (writeGrant.source ?? '会话自带')}`}
           </span>
         )}
       </div>

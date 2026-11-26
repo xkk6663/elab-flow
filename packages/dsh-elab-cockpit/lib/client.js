@@ -1356,6 +1356,7 @@ function DebugPane(props) {
       debugDisasm: (o) => src2.debugDisasm({ ...o, debugSession: dsid }),
       debugEvaluate: (o) => src2.debugEvaluate({ ...o, debugSession: dsid }),
       debugWrite: (o) => src2.debugWrite({ ...o, debugSession: dsid }),
+      debugWriteGrant: (o) => src2.debugWriteGrant({ ...o, debugSession: dsid }),
       debugWatch: (o) => src2.debugWatch({ ...o, debugSession: dsid }),
       debugAudit: (o) => src2.debugAudit({ ...o, debugSession: dsid }),
       debugPeripherals: (o) => src2.debugPeripherals({ ...o, debugSession: dsid }),
@@ -1382,6 +1383,7 @@ function DebugPane(props) {
   const srcStopRef = useRef(null);
   const [bps, setBps] = useState([]);
   const [allowWrite, setAllowWrite] = useState(false);
+  const [writeGrant, setWriteGrant] = useState(null);
   const [output, setOutput] = useState([]);
   const [bpKind, setBpKind] = useState("func");
   const [bpLocation, setBpLocation] = useState("");
@@ -1422,16 +1424,36 @@ function DebugPane(props) {
     try {
       const r = await dbg.debugSession(sessionId);
       applySnap(r.session);
+      setWriteGrant(r.write_grant ?? null);
     } catch {
     }
   }, [applySnap, sessionId]);
+  const [grantBusy, setGrantBusy] = useState(false);
+  const toggleWriteGrant = useCallback(async () => {
+    if (grantBusy) return;
+    setGrantBusy(true);
+    try {
+      const allow = writeGrant?.granted !== true;
+      const r = await dbg.debugWriteGrant({ allow, sessionId });
+      setWriteGrant(r.write_grant);
+      setAllowWrite(r.allow_write);
+      pushOut(r.allow_write ? "\u5199\u6743\u9650\u5DF2\u6388\u4E88\uFF1A\u5199\u5185\u5B58/\u5BC4\u5B58\u5668/\u53D8\u91CF\u73B0\u5728\u53EF\u7528\uFF08\u4E00\u6761\u5BA1\u8BA1\uFF09" : "\u5199\u6743\u9650\u5DF2\u64A4\u9500\uFF1A\u6570\u636E\u9762\u56DE\u5230\u53EA\u8BFB");
+    } catch (e) {
+      setError(toPanelError(e, "debug-write-grant-failed"));
+    } finally {
+      setGrantBusy(false);
+    }
+  }, [dbg, writeGrant, sessionId, grantBusy, pushOut]);
   useEffect(() => {
     if (!visible) return;
     let cancelled = false;
     const tick = async () => {
       try {
         const r = await dbg.debugSession(sessionId);
-        if (!cancelled) applySnap(r.session);
+        if (!cancelled) {
+          applySnap(r.session);
+          setWriteGrant(r.write_grant ?? null);
+        }
       } catch {
       }
     };
@@ -1953,7 +1975,39 @@ function DebugPane(props) {
     "\u5173\u95ED"
   )), snap !== null && /* @__PURE__ */ react_default.createElement("span", { style: { marginLeft: "auto", ...MONO, color: "var(--elab-fg-muted)" } }, /* @__PURE__ */ react_default.createElement("span", { style: {
     color: snap.state === "stopped" ? "var(--elab-status-run)" : snap.state === "running" ? "var(--elab-status-ok)" : "var(--elab-fg-muted)"
-  } }, STATE_TEXT[snap.state] ?? snap.state), ` \xB7 ${OWNER_TEXT[snap.owner] ?? snap.owner}${lease ? ` \xB7 ${snap.lease_remaining_s}s` : ""}`)), stopped && stopView !== null && /* @__PURE__ */ react_default.createElement("div", { style: { ...MONO, flex: "0 0 auto", padding: "3px 6px", borderBottom: "1px solid var(--elab-border)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, /* @__PURE__ */ react_default.createElement("span", { style: { color: "var(--elab-accent)" } }, stopView.frame.func || "??"), stopView.frame.file !== "" && /* @__PURE__ */ react_default.createElement("span", { style: { color: "var(--elab-fg-secondary)" } }, ` @ ${stopView.frame.file}${stopView.frame.line === null ? "" : `:${stopView.frame.line}`}`), stopView.pc !== "" && /* @__PURE__ */ react_default.createElement("span", { style: { color: "var(--elab-fg-muted)" } }, `  ${stopView.pc}`), stopView.warn !== void 0 && /* @__PURE__ */ react_default.createElement("span", { style: { color: "var(--elab-status-run)" } }, `  \u26A0 ${stopView.warn}`)), error !== null && snap !== null && /* @__PURE__ */ react_default.createElement("div", { style: { flex: "0 0 auto", padding: "3px 6px", borderBottom: "1px solid var(--elab-border)", color: "var(--elab-status-fail)", fontSize: "var(--elab-fs-xs)" } }, `${error.code}\uFF1A${error.message}`, error.hint !== void 0 && /* @__PURE__ */ react_default.createElement("span", { style: { color: "var(--elab-fg-muted)" } }, `\uFF08${error.hint}\uFF09`), /* @__PURE__ */ react_default.createElement(
+  } }, STATE_TEXT[snap.state] ?? snap.state), ` \xB7 ${OWNER_TEXT[snap.owner] ?? snap.owner}${lease ? ` \xB7 ${snap.lease_remaining_s}s` : ""}`), snap !== null && /* @__PURE__ */ react_default.createElement(
+    "button",
+    {
+      type: "button",
+      disabled: grantBusy,
+      onClick: () => void toggleWriteGrant(),
+      title: writeGrant?.granted === true ? `\u5199\u6743\u9650\u5DF2\u6388\u4E88\uFF08${writeGrant?.source ?? ""}${writeGrant?.at ? ` \xB7 ${new Date(writeGrant.at * 1e3).toLocaleTimeString()}` : ""}\uFF09\u3002\u70B9\u51FB\u64A4\u9500\uFF08\u7ACB\u5373\u751F\u6548\uFF0C\u56DE\u5230\u53EA\u8BFB\uFF09\u3002` : "\u5199\u6743\u9650\u672A\u6388\u4E88\uFF1A\u5199\u5185\u5B58/\u5BC4\u5B58\u5668/\u53D8\u91CF\u88AB\u62D2\u3002\u70B9\u51FB\u4EE5\u4EBA\u7C7B\u8EAB\u4EFD\u6388\u4E88\uFF08\u8BB0\u5BA1\u8BA1\uFF09\u3002",
+      style: {
+        marginLeft: "6px",
+        ...MONO,
+        fontSize: "var(--elab-fs-xs)",
+        border: "1px solid var(--elab-border)",
+        borderRadius: 3,
+        background: "transparent",
+        padding: "1px 8px",
+        cursor: grantBusy ? "wait" : "pointer",
+        color: writeGrant?.granted === true ? "var(--elab-status-ok)" : "var(--elab-fg-muted)"
+      }
+    },
+    grantBusy ? "\u2026" : writeGrant?.granted === true ? `\u5199\u6743\u9650\xB7\u5F00${writeGrant?.actor ? `\xB7${writeGrant.actor}` : ""}` : "\u5199\u6743\u9650\xB7\u53EA\u8BFB"
+  ), writeGrant?.at !== void 0 && /* @__PURE__ */ react_default.createElement(
+    "span",
+    {
+      style: {
+        ...MONO,
+        fontSize: "var(--elab-fs-xs)",
+        color: "var(--elab-fg-muted)"
+      },
+      title: writeGrant.reason ? `\u539F\u56E0\uFF1A${writeGrant.reason}` : void 0
+    },
+    ` ${new Date(writeGrant.at * 1e3).toLocaleTimeString()}`,
+    ` \xB7 ${writeGrant.source === "explicit:grant" ? "\u624B\u52A8\u6388\u4E88" : writeGrant.source === "explicit:revoke" ? "\u624B\u52A8\u64A4\u9500" : writeGrant.source ?? "\u4F1A\u8BDD\u81EA\u5E26"}`
+  )), stopped && stopView !== null && /* @__PURE__ */ react_default.createElement("div", { style: { ...MONO, flex: "0 0 auto", padding: "3px 6px", borderBottom: "1px solid var(--elab-border)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, /* @__PURE__ */ react_default.createElement("span", { style: { color: "var(--elab-accent)" } }, stopView.frame.func || "??"), stopView.frame.file !== "" && /* @__PURE__ */ react_default.createElement("span", { style: { color: "var(--elab-fg-secondary)" } }, ` @ ${stopView.frame.file}${stopView.frame.line === null ? "" : `:${stopView.frame.line}`}`), stopView.pc !== "" && /* @__PURE__ */ react_default.createElement("span", { style: { color: "var(--elab-fg-muted)" } }, `  ${stopView.pc}`), stopView.warn !== void 0 && /* @__PURE__ */ react_default.createElement("span", { style: { color: "var(--elab-status-run)" } }, `  \u26A0 ${stopView.warn}`)), error !== null && snap !== null && /* @__PURE__ */ react_default.createElement("div", { style: { flex: "0 0 auto", padding: "3px 6px", borderBottom: "1px solid var(--elab-border)", color: "var(--elab-status-fail)", fontSize: "var(--elab-fs-xs)" } }, `${error.code}\uFF1A${error.message}`, error.hint !== void 0 && /* @__PURE__ */ react_default.createElement("span", { style: { color: "var(--elab-fg-muted)" } }, `\uFF08${error.hint}\uFF09`), /* @__PURE__ */ react_default.createElement(
     "button",
     {
       type: "button",
@@ -2683,6 +2737,28 @@ var elabApi = {
     ...opts,
     dry_run: true
   }),
+  /**
+   * XMODEM/YMODEM 传文件：body 直接是二进制，不走 JSON/base64。
+   * ★ 文件名放 header 而不是 query —— 中文/空格文件名在 query 里会被多层转义，
+   *   服务端还要防目录穿越；header 由同一套 C39a 闸门校验 Origin。
+   */
+  serialXfer: (opts) => {
+    const q = new URLSearchParams({ project: opts.project });
+    if (opts.port) q.set("port", opts.port);
+    if (opts.baud) q.set("baud", String(opts.baud));
+    return request(
+      withSession(`/elab/api/serial/xfer?${q.toString()}`, opts.sessionId),
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "X-Elab-File": opts.name,
+          "X-Elab-Proto": opts.proto || "ymodem"
+        },
+        body: opts.file
+      }
+    );
+  },
   /** 发送框定时发送：瞬态任务（不落盘），与组件共用任务引擎。 */
   serialLoop: (opts) => post(withSession("/elab/api/serial/loop", opts.sessionId), opts),
   serialMonitor: (after = 0, sessionId) => request(withSession(`/elab/api/serial/monitor?after=${after}`, sessionId)),
@@ -3045,6 +3121,16 @@ var elabApi = {
       ...opts.name !== void 0 ? { name: opts.name } : {},
       value: opts.value,
       confirm: opts.confirm === true,
+      ...opts.debugSession !== void 0 && opts.debugSession !== "" ? { debug_session: opts.debugSession } : {}
+    },
+    opts.agent === true ? { "x-elab-actor": "agent" } : void 0
+  ),
+  /** 显式授予 / 撤销写权限（授予只认人类；撤销立即生效并留审计）。 */
+  debugWriteGrant: (opts) => post(
+    withSession("/elab/api/debug/write-grant", opts.sessionId),
+    {
+      allow: opts.allow === true,
+      reason: opts.reason ?? "",
       ...opts.debugSession !== void 0 && opts.debugSession !== "" ? { debug_session: opts.debugSession } : {}
     },
     opts.agent === true ? { "x-elab-actor": "agent" } : void 0
@@ -4691,6 +4777,8 @@ function SerialPane(props) {
   const [histIdx, setHistIdx] = useState(-1);
   const [fileBusy, setFileBusy] = useState(false);
   const fileRef = useRef(null);
+  const [xferBusy, setXferBusy] = useState(false);
+  const xferRef = useRef(null);
   const [replay, setReplay] = useState(null);
   const [replayErr, setReplayErr] = useState(null);
   const replayRef = useRef(null);
@@ -5118,6 +5206,37 @@ function SerialPane(props) {
       setNotice(`\u2713 \u6587\u4EF6\u5DF2\u6309\u884C\u53D1\u9001 ${sent} \u884C \u2192 ${file.name}${clipped ? `\uFF08\u53EA\u53D1\u524D ${MAX_FILE_LINES} \u884C\uFF09` : ""}`);
     },
     [running, writable, sendFormat, eol, stream]
+  );
+  const doXfer = useCallback(
+    async (e) => {
+      const file = e.currentTarget.files?.[0];
+      e.currentTarget.value = "";
+      if (file === void 0 || running || !writable) return;
+      setNotice(null);
+      setXferBusy(true);
+      try {
+        const r = await elabApi.serialXfer({
+          project,
+          port,
+          baud,
+          file,
+          name: file.name,
+          proto: "ymodem"
+        });
+        if (!r.ok) {
+          setNotice(`\u2717 ${file.name} \u4F20\u8F93\u5931\u8D25\uFF08${r.code ?? "xfer-error"}\uFF09\uFF1A${r.error ?? "\u672A\u77E5\u539F\u56E0"}`);
+          return;
+        }
+        setNotice(
+          `\u2713 ${r.file ?? file.name} \u5DF2\u53D1\u51FA ${r.size ?? file.size} B \xB7 ${r.proto ?? "ymodem"} \xB7 ${r.packets ?? "?"} \u5305 \u2192 ${r.port ?? port}`
+        );
+      } catch (err) {
+        setNotice(`\u2717 \u4F20\u8F93\u4E2D\u65AD\uFF1A${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        setXferBusy(false);
+      }
+    },
+    [running, writable, project, port, baud]
   );
   const jobActive = job !== null && (job.state === "running" || job.state === "paused" || job.state === "cancelling");
   const rawLoopActive = jobActive && job?.source === "raw";
@@ -5924,6 +6043,28 @@ function SerialPane(props) {
         }
       },
       fileBusy ? "\u53D1\u9001\u4E2D\u2026" : "\u6587\u4EF6"
+    ), /* @__PURE__ */ react_default.createElement(
+      "input",
+      {
+        ref: xferRef,
+        type: "file",
+        onChange: (e) => void doXfer(e),
+        style: { display: "none" }
+      }
+    ), /* @__PURE__ */ react_default.createElement(
+      "button",
+      {
+        type: "button",
+        disabled: running || !writable || xferBusy,
+        onClick: () => xferRef.current?.click(),
+        title: "YMODEM \u76F4\u4F20\u4E8C\u8FDB\u5236\u6587\u4EF6\uFF1A\u8BBE\u5907\u987B\u5148\u8FDB\u5165\u63A5\u6536\u6001\uFF1B\u4F20\u8F93\u671F\u95F4\u4E0E\u4E32\u53E3\u76D1\u89C6\u4E92\u65A5",
+        style: {
+          ...chip,
+          opacity: running || !writable || xferBusy ? 0.5 : 1,
+          cursor: running || !writable || xferBusy ? "not-allowed" : "pointer"
+        }
+      },
+      xferBusy ? "\u4F20\u8F93\u4E2D\u2026" : "YMODEM"
     ))
   ), sendPreview !== null ? sendPreview.ok ? /* @__PURE__ */ react_default.createElement("div", { style: barInfo }, `\u5C06\u53D1\u9001 ${sendPreview.bytes} B \xB7 ${sendPreview.preview_hex || "\uFF08\u7A7A\uFF09"}` + (sendPreview.format ? ` \xB7 \u8BC6\u522B\u4E3A ${FORMATS.find((f) => f.id === sendPreview.format)?.label ?? sendPreview.format}` : "") + (sendPreview.format !== "hex" && sendPreview.eol_key ? ` \xB7 \u884C\u5C3E ${sendPreview.eol_key}` : "")) : /* @__PURE__ */ react_default.createElement("div", { role: "status", style: noticeStyle(true) }, sendPreview.error ?? "\u9884\u89C8\u5931\u8D25") : null, notice !== null ? /* @__PURE__ */ react_default.createElement("div", { role: "status", style: noticeStyle(notice.startsWith("\u2717")) }, notice) : null, project === "" ? /* @__PURE__ */ react_default.createElement("div", { style: barInfo }, "\u672A\u9009\u62E9\u5DE5\u7A0B\uFF1A\u7AEF\u53E3/\u6CE2\u7279\u7387\u65E0\u6CD5\u89E3\u6790\uFF08\u5148\u5728\u9876\u90E8\u9009\u4E00\u4E2A\u5DE5\u7A0B\uFF09\u3002") : null, stream.active !== true && running !== true && !replayMode ? /* @__PURE__ */ react_default.createElement(
     "div",

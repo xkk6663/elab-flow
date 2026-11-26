@@ -63,6 +63,27 @@ export interface DebugSessionResponse {
   session_id?: string
   max_sessions?: number
   allow_write?: boolean
+  /** 写权限凭据（MICU P2 遗留的展示项）：谁在什么时候开的 */
+  write_grant?: DebugWriteGrant
+}
+
+/** 写权限凭据（内核 `dbg.set_write` 产出） */
+export interface DebugWriteGrant {
+  granted?: boolean
+  requested?: boolean
+  actor?: string
+  /** 授予/撤销时刻（epoch 秒） */
+  at?: number
+  /** explicit:grant / explicit:revoke */
+  source?: string
+  reason?: string
+  prev?: { granted?: boolean; at?: number | null }
+}
+
+export interface DebugWriteGrantResponse {
+  session: string
+  write_grant: DebugWriteGrant
+  allow_write: boolean
 }
 
 export interface DebugStackFrame {
@@ -466,6 +487,14 @@ export interface DebugApi {
     sessionId?: string
     debugSession?: string
   }): Promise<DebugWriteResponse>
+  /** 显式授予 / 撤销写权限（授予只认人类；撤销立即生效）。 */
+  debugWriteGrant(opts: {
+    allow: boolean
+    reason?: string
+    agent?: boolean
+    sessionId?: string
+    debugSession?: string
+  }): Promise<DebugWriteGrantResponse>
   debugEvaluate(opts: {
     expr: string
     frame?: number

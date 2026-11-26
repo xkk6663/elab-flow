@@ -383,16 +383,36 @@ class DebugSession:
             raise DebugError("debug-gdb-missing", f"连接 gdb server 失败：{exc}",
                              self.openocd_tail())
         try:
-            self._gdb.command('-interpreter-exec console "monitor reset halt"', timeout=10.0)
-        except MiError:
-            try:
-                self._gdb.command('-interpreter-exec console "reset halt"', timeout=10.0)
-            except MiError as exc:
-                raise DebugError("debug-error", f"复位并暂停失败：{exc}")
-        self._state("stopped", "reset-halt")
-        self._note_stop({"reason": "reset", "thread": "", "frame": {}, "pc": "", "bkptno": ""},
-                        emit_stop=False)
-        if bool(self.options.get("load", self.profile.get("load", True))):
+            if self.options.get("attach"):
+                # ★ attach 语义：**只暂停，不复位**。
+                #   为什么需要它：`elab rtt tail` / `send` 只是想读一段日志或发
+                #   一条命令，而 `monitor reset halt` 会把设备重启 —— 于是
+                #   "看日志"这个动作本身制造了日志（boot 段重打一遍）、还打断了
+                #   正在跑的业务。实测：每发一条 RTT 命令 init_count 就 +1，
+                #   环形缓冲被新 boot 日志填满，命令回包反而读不到。
+                self._gdb.command('-interpreter-exec console "monitor halt"', timeout=10.0)
+                self._state("stopped", "attach-halt")
+                self._note_stop({"reason": "attach", "thread": "", "frame": {},
+                                 "pc": "", "bkptno": ""}, emit_stop=False)
+            else:
+                try:
+                    self._gdb.command('-interpreter-exec console "monitor reset halt"',
+                                      timeout=10.0)
+                except MiError:
+                    try:
+                        self._gdb.command('-interpreter-exec console "reset halt"',
+                                          timeout=10.0)
+                    except MiError as exc:
+                        raise DebugError("debug-error", f"复位并暂停失败：{exc}")
+                self._state("stopped", "reset-halt")
+                self._note_stop({"reason": "reset", "thread": "", "frame": {},
+                                 "pc": "", "bkptno": ""}, emit_stop=False)
+        except MiError as exc:
+            raise DebugError("debug-error", f"停核失败：{exc}")
+        # attach 会话不下载 ELF：目标里跑的就是它自己的固件，覆盖一遍等于
+        # 悄悄做了一次烧录（还会把 RTT 缓冲区清空）。
+        if bool(self.options.get("load", self.profile.get("load", True))) and \
+                not self.options.get("attach"):
             try:
                 self._gdb.command("-target-download", timeout=35.0)
             except MiError as exc:
@@ -407,6 +427,16 @@ class DebugSession:
 
     def _finish_stop_at(self) -> None:
         assert self._gdb is not None
+        # ★ attach（"连上去看一眼/发一条命令"）**不该跑 run-to-main**。
+        #   run-to-main 的语义是"复位后一路跑到 main 停下来"，而 attach 的前提
+        #   恰恰是固件已经在跑（早过了 main，甚至已经进 FreeRTOS 的 idle 任务）。
+        #   于是 `-break-insert -t main` 永不命中，白等 ``wait_stop(15s)`` ——
+        #   实测每条 `elab rtt tail/send` 固定多花 16 秒（open 17.2s 里 16s 在这）。
+        #   attach 就直接放开让目标继续跑：读日志/等回包都需要它是活的。
+        if self.options.get("attach"):
+            self._state("running", "attach-resume")
+            self._send_continue()
+            return
         stop_at = str(self.options.get("stop_at") or "main")
         if stop_at == "reset":
             self._refresh_stop_frame()
@@ -585,7 +615,19 @@ class DebugSession:
                 seq = self.stop_seq
                 if self.state != "running":
                     self._state("running", "continue")
-                    self._send_continue()
+                    try:
+                        self._send_continue()
+                    except DebugError as exc:
+                        # ★ 目标本来就在跑（attach 时没收到 stop 事件：openocd
+                        #   在 running 目标上的语义就是"现在没有选中线程"）。
+                        #   此时 -exec-continue 会报 "Cannot execute this
+                        #   command while the selected thread is running"。
+                        #   对"我只想让它继续跑"的调用方（RTT 取数是首要用户）
+                        #   这就是**已达成**，不能反过来把会话标成失败 ——
+                        #   真机首测就卡在这里：探针连上了却拿不到一个会话。
+                        if "thread is running" not in str(exc).lower():
+                            self._state("stopped", "continue-failed")
+                            raise
                 return {"state": self.state, "stop": self.stop}
             if action == "pause":
                 self._pause()
@@ -1263,6 +1305,49 @@ class DebugSession:
             out["stop_seq"] = self.stop_seq
             return out
 
+    # ── 裸内存通道（RTT 轮询用；不要求停机，失败不抛）───────────────
+    def peek_memory(self, addr: int, size: int) -> bytes | None:
+        """读内存但**不要求停机**，任何失败都返回 ``None``。
+
+        为什么不复用 :meth:`memory`：那边要 ``_require_stopped()`` 且失败抛
+        ``DebugError``。RTT 一轮要读"写指针 + 数据 + 回写读指针"三到五段，
+        其中任何一段读不到都只意味着**这一轮没数据**（目标在跑、后端不支持下
+        后台访问），不该把整条轮询打断。停机与否的策略留给调用方
+        （``rtt.GdbMem`` 的 ``--halt`` 三态），这里只做"能不能读到"。
+        """
+        gdb = self._gdb
+        n = int(size)
+        if gdb is None or n <= 0 or n > 4096:
+            return None
+        try:
+            rec = gdb.command(f"-data-read-memory-bytes {hex(int(addr))} {n}",
+                             timeout=3.0)
+        except Exception:                             # noqa: BLE001 - 读不到就是读不到
+            return None
+        if str(rec.get("cls") or "") == "error":      # ^error 不抛异常，得自己判
+            return None
+        out = dd.memory(rec, addr=hex(int(addr)), count=n)
+        try:
+            raw = bytes.fromhex(str(out.get("bytes") or "").replace(" ", ""))
+        except ValueError:
+            return None
+        return raw if len(raw) == n else None
+
+    def poke_memory(self, addr: int, data: bytes) -> bool:
+        """写内存但不要求停机（RTT 回写 RdOff 用）。成功返回 True。"""
+        gdb = self._gdb
+        blob = bytes(data or b"")
+        if gdb is None or not blob or len(blob) > 4096:
+            return False
+        try:
+            rec = gdb.command(f'-data-write-memory-bytes {hex(int(addr))} "{blob.hex()}"',
+                              timeout=3.0)
+        except Exception:                             # noqa: BLE001
+            return False
+        # ★ MI 的 ^error 是**正常返回的记录**，不抛异常：不判 cls 会把"没写进去"
+        #   当成成功，于是 RdOff 永远不前进、目标一直丢数据，而主机毫无察觉。
+        return str(rec.get("cls") or "") != "error"
+
     def disasm(self, *, addr: str = "", count: int = 32, mode: int = 2) -> dict:
         with self._op_lock:
             self._require_stopped()
@@ -1560,16 +1645,26 @@ class DebugSession:
         with self._op_lock:
             if self._gdb is not None and self.state not in ("closed", "error"):
                 if self.state == "stopped" and resume:
-                    try:
-                        self._gdb.command('-interpreter-exec console "monitor reset run"',
-                                          timeout=10.0)
-                        resumed = True
-                    except MiError:
+                    if self.options.get("attach"):
+                        # attach 会话只 continue，绝不 reset run —— 那会把设备
+                        # 重启一次，而用户只是"看一眼日志"。这条路径下
+                        # "不留 halt" 的底线仍然守住（继续跑）。
                         try:
                             self._gdb.command("-exec-continue", timeout=5.0)
                             resumed = True
                         except MiError:
                             resumed = False
+                    else:
+                        try:
+                            self._gdb.command('-interpreter-exec console "monitor reset run"',
+                                              timeout=10.0)
+                            resumed = True
+                        except MiError:
+                            try:
+                                self._gdb.command("-exec-continue", timeout=5.0)
+                                resumed = True
+                            except MiError:
+                                resumed = False
                 elif self.state == "running":
                     resumed = True
         self._teardown(resume=resume)

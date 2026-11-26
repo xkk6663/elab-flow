@@ -26,6 +26,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "ota_app_hook.h"   /* OTA 组件 APP 变体（elab components/ota）*/
+#include "elab_rtt.h"       /* 固件侧 RTT（components/rtt）：printf 镜像 + 命令下行 */
 #include "stdio.h"
 /* USER CODE END Includes */
 
@@ -75,7 +76,11 @@ int main(void)
 {
 
   /* USER CODE BEGIN 1 */
-
+  /* ★ RTT 必须最先初始化：不依赖 HAL/时钟/串口，只是一块 RAM。
+     放在这里之后，连 SystemClock_Config 失败前的日志都能进 RTT —— 而
+     "上电就挂" 恰恰是串口一行都看不到、最需要 RTT 的场景。
+     幂等：boot 已经建好同一块控制块时，这里只沿用、不重置读写偏移。 */
+  ElabRtt_Init();
   /* USER CODE END 1 */
 
   /* MCU Configuration--------------------------------------------------------*/

@@ -20,6 +20,11 @@
 #include "serial_usart1_dma.h"
 #include <stdio.h>
 #include "serial_config.h"
+#include "elab_rtt.h"       /* 固件侧 RTT：与 APP 共用同一控制块地址 */
+#include <string.h>         /* strcmp —— RTT 命令分发 */
+#include "ota_boot_port.h"  /* OtaDelay_Ms —— 隐式声明告警修复 */
+
+void Error_Handler(void);   /* 前置声明：SystemClock_Config 早于定义处使用 */
 
 /* ── 初始化阶段标记（串口就绪前无法打印，故先记账，失败时由 Error_Handler 说明）── */
 static const char *g_stage = "HAL_Init";
@@ -93,6 +98,12 @@ void *_sbrk(ptrdiff_t incr)
 
 int main(void)
 {
+    /* ★ 先建 RTT：它不依赖 HAL/时钟/串口，只是 RAM 尾部一块固定内存。
+       放在 HAL_Init 之前，连"上电初始化就挂"这种一行串口都看不到的事故
+       也能从 RTT 里读到进度。跳 APP 时 RAM 不清，APP 的 ElabRtt_Init()
+       会检测到布局一致并**沿用** WrOff/RdOff —— 整段升级日志不断流。 */
+    ElabRtt_Init();
+
     g_stage = "HAL_Init";
     HAL_Init();
     g_stage = "SystemClock_Config";
@@ -140,6 +151,7 @@ int main(void)
     uint32_t last_hb = 0;
     while (1) {
         OtaBootFlow_ProcessRX();
+        (void)ElabRtt_Poll();      /* RTT 命令：不占串口、不进 IDE 也能让 boot 干活 */
         if (g_Transport->available() == 0 &&
             HAL_GetTick() - last_hb >= 1000) {
             printf("[alive] boot tick=%lu stage=%s\r\n",
@@ -149,4 +161,35 @@ int main(void)
     }
 
     return 0;   /* 不可达 */
+}
+
+/* ══════════════════════════════════════════════════════════════════
+ * RTT 业务钩子（boot）
+ *
+ * `ota` 是这里最值钱的一条：它让 boot 立刻进入 YMODEM 长等待，
+ * 不必再去抢上电后那 2 秒窗口 —— 那 2 秒正是"手点发送永远晚半拍"的根源。
+ * ══════════════════════════════════════════════════════════════════ */
+int ElabRtt_Reset(void)
+{
+    (void)ElabRtt_WriteStr(ELAB_RTT_UP_LOG, "[boot] reset by RTT command\r\n");
+    OtaDelay_Ms(20);
+    NVIC_SystemReset();
+    return 1;                          /* 不可达 */
+}
+
+uint32_t ElabRtt_UptimeMs(void)
+{
+    return HAL_GetTick();
+}
+
+int ElabRtt_OnCommand(const char *line)
+{
+    if (strcmp(line, "ota") == 0) {
+        ElabRtt_WriteStr(ELAB_RTT_UP_LOG,
+                         "[boot] enter YMODEM listen (30s) — start your sender now\r\n");
+        OtaBootFlow_EnterYmodem();     /* 成功则复位，失败返回 */
+        ElabRtt_WriteStr(ELAB_RTT_UP_LOG, "[boot] YMODEM listen timeout, back to loop\r\n");
+        return 1;
+    }
+    return 0;
 }

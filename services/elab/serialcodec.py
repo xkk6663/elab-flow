@@ -571,13 +571,18 @@ def _decode_profile(data: bytes, profile: dict, *, keep_raw: bool = False) -> di
     frames: list[list] = []
     records: list[dict] = []
     reasons = {k: 0 for k in ERROR_KINDS}
+    # B7 字段位图（借鉴 xrdap 的"失败位图"思想）："field" 错误按字段名细分，
+    # 让"帧好但某个通道的值坏了"被精确定位，而不是整帧记一次 field 就完事。
+    field_errs: dict = {}
     errors: list[str] = []
     pos = 0
     n = len(data)
     pending = b""
 
-    def fail(kind: str, msg: str = "") -> None:
+    def fail(kind: str, msg: str = "", *, field: str = "") -> None:
         reasons[kind] = reasons.get(kind, 0) + 1
+        if field:
+            field_errs[field] = field_errs.get(field, 0) + 1
         if msg and len(errors) < 40:
             errors.append(msg)
 
@@ -614,7 +619,7 @@ def _decode_profile(data: bytes, profile: dict, *, keep_raw: bool = False) -> di
                 records.append(rec)
                 frames.append(rec["values"])
         return _result(profile, frames, records, reasons, errors, pending,
-                       channels, len(data))
+                       channels, len(data), field_errs=field_errs)
 
     while pos < n:
         head_len = 0
@@ -695,7 +700,7 @@ def _decode_profile(data: bytes, profile: dict, *, keep_raw: bool = False) -> di
         pos = end
 
     return _result(profile, frames, records, reasons, errors, pending,
-                   channels, len(data))
+                   channels, len(data), field_errs=field_errs)
 
 
 def _record_for(frame: bytes, profile: dict, variants: list, id_field,
@@ -753,6 +758,7 @@ def _record_for(frame: bytes, profile: dict, variants: list, id_field,
     fields_map: dict = {}
     raw_map: dict = {}
     flags: dict = {}
+    frame_field_errs: list = []          # B7：本帧哪些字段解析失败（按序）
     for f in active:
         name = f.get("name", "")
         arr = f.get("array")
@@ -777,7 +783,8 @@ def _record_for(frame: bytes, profile: dict, variants: list, id_field,
                     raw_map[name] = _read_raw(body, f)
         except (ValueError, IndexError, struct.error) as exc:
             fields_map[name] = None
-            fail("field", f"{name} 解析失败：{exc}")
+            frame_field_errs.append(name)
+            fail("field", f"{name} 解析失败：{exc}", field=name)
 
     values: list = []
     for ch in channels:
@@ -789,6 +796,8 @@ def _record_for(frame: bytes, profile: dict, variants: list, id_field,
                       and not isinstance(val, bool) else None)
 
     rec: dict = {"fields": fields_map, "values": values}
+    if frame_field_errs:
+        rec["field_errs"] = frame_field_errs   # B7：帧内定位到字段
     if flags:
         rec["flags"] = flags
     if dispatch:
@@ -801,7 +810,7 @@ def _record_for(frame: bytes, profile: dict, variants: list, id_field,
 
 
 def _result(profile: dict, frames, records, reasons, errors, pending,
-            channels, input_bytes) -> dict:
+            channels, input_bytes, *, field_errs: dict | None = None) -> dict:
     skipped = sum(reasons.values())
     return {
         "ok": True, "decoder": f"profile:{profile.get('id', '')}",
@@ -813,6 +822,8 @@ def _result(profile: dict, frames, records, reasons, errors, pending,
         "checksum_fail": reasons.get("checksum", 0),
         "unknown_id": reasons.get("unknown_id", 0),
         "reasons": dict(reasons),
+        # B7：field 错误按字段名细分（空 dict 也给出，消费方不用判键）
+        "field_errs": dict(field_errs or {}),
         "errors": errors[-20:],
         "pending_bytes": len(pending), "pending_b64": _b64(pending),
         "input_bytes": input_bytes,

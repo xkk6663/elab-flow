@@ -55,12 +55,27 @@ ENTRY(Reset_Handler)
 /* Specify the memory areas */
 MEMORY
 {
-RAM (xrw)      : ORIGIN = 0x20000000, LENGTH = 128K
+/* ★ RAM 只给 124K：尾部 4K（0x2001F000~0x2001FFFF）留给 RTT 控制块，
+   由 PROVIDE(_SEGGER_RTT=...) 导出符号，不参与链接分配。
+   这样引导器与 APP 的 RTT 地址完全一致 —— 升级跳转后主机不用重新定位，
+   就能连续读到 "boot 收包过程 → APP 启动" 的整段日志。
+   栈顶随 LENGTH 下移到 0x2001F000，栈向下、RTT 向上，互不重叠。 */
+RAM (xrw)      : ORIGIN = 0x20000000, LENGTH = 124K
 FLASH (rx)      : ORIGIN = 0x8000000, LENGTH = 32K
 }
 
 /* Highest address of the user mode stack */
-_estack = ORIGIN(RAM) + LENGTH(RAM);    /* end of RAM */
+_estack = ORIGIN(RAM) + LENGTH(RAM);    /* end of RAM (= RTT 区起点) */
+
+/* ── 固件侧 RTT（components/rtt）符号导出 ────────────────────────
+   控制块是绝对地址对象，不经链接器分配；`elab rtt find -p <proj>` 直接读这个
+   符号即可定位。类型为 ABS，boot 与 app 两份 ELF 里值相同。 */
+/* ★ 用直接赋值而不是 PROVIDE：PROVIDE 只在"符号被引用"时才写入符号表，
+   而固件里没有任何 C 代码引用 _SEGGER_RTT（控制块走绝对地址），
+   于是 PROVIDE 会什么都不生成 —— `nm 411.elf | grep _SEGGER_RTT` 为空，
+   主机 `elab rtt find` 直接报 "ELF 里没有符号"。实测踩过。 */
+_SEGGER_RTT     = ORIGIN(RAM) + LENGTH(RAM);
+_SEGGER_RTT_END = ORIGIN(RAM) + LENGTH(RAM) + 0x1000;
 /* Generate a link error if heap and stack don't fit into RAM */
 _Min_Heap_Size = 0x200;      /* required amount of heap  */
 _Min_Stack_Size = 0x400; /* required amount of stack */

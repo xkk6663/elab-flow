@@ -23,6 +23,7 @@ import queue
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
@@ -54,6 +55,7 @@ from elab import serialmon as serialmon_mod          # noqa: E402
 from elab import serialport as serialport_mod        # noqa: E402
 from elab import serialtransport as serialtransport_mod  # noqa: E402
 from elab import serialterm as serialterm_mod        # noqa: E402
+from elab import ymodem as ymodem_mod                # noqa: E402
 from elab import serialwidgets as serialwidgets_mod  # noqa: E402
 from elab import modbus as modbus_mod                # noqa: E402
 from elab import modbusmaster as modbusmaster_mod    # noqa: E402
@@ -245,7 +247,7 @@ SERIAL_META = {
                  "modbus_rtu", "modbus_poll", "modbus_map", "modbus_write"],
     # 传输种类（M4，内核自描述）：面板按此渲染「连接方式」，不写死业务名词
     "transports": {
-        "kinds": ["serial", *serialtransport_mod.NET_KINDS],
+        "kinds": list(serialtransport_mod.KINDS),
         "default": "serial",
         "net": {
             "defaults": serialtransport_mod.netio.NET_DEFAULTS,
@@ -253,6 +255,15 @@ SERIAL_META = {
             "note": ("默认只允许 127.0.0.1 / localhost；跨机连接需显式 "
                      "allow_remote（面板首次放开要弹警告）。TCP 服务端一次"
                      "只服务一个客户端，客户端断开视为链路断开并触发重连。"),
+        },
+        # RTT（C38）：走调试线读目标 RAM，无 COM、无波特率。面板据此把
+        # 「端口/线参数」替换成「通道号 + 停核策略」，而不是显示成空下拉框。
+        "rtt": {
+            "note": "SEGGER RTT：用调试探针读目标 RAM 里的环形缓冲，不占串口",
+            "fields": ["project", "channel", "symbol", "addr", "scan", "halt",
+                       "ram_image", "base"],
+            "halt_modes": ["auto", "running", "halt"],
+            "no_baud": True,
         },
     },
     # 组件词汇与限制（内核自描述；工具层/前端只渲染，不写死）
@@ -408,8 +419,18 @@ MAX_CAPTURE_FILE_BYTES = 16 * 1024 * 1024
 #: 请求体上限：正常配置/样本都远小于它；这条只挡"把几十 MB 字节塞进 body"的误用。
 MAX_BODY_BYTES = 8 * 1024 * 1024
 
+#: xfer 单独上限：固件/数据包本来就走二进制 body（base64 会膨胀 33%，8MB JSON
+#: 上限只能装 6MB 文件），故给它一条独立通道 + 独立上限，不动 JSON 闸门。
+MAX_XFER_BYTES = 16 * 1024 * 1024
+#: 同一时刻只允许一个传输占串口（跨请求互斥；进程外的独占由 OS 句柄兜住）。
+_XFER_LOCK = threading.Lock()
+
 #: 拒收时最多读掉多少字节（读了才能把错误回给客户端，见 ``_drain_body``）。
 MAX_DRAIN_BYTES = 64 * 1024 * 1024
+
+#: 本机来源白名单（``_guard_write`` 的 Origin 校验用）。
+#: ★ 只列回环名：面板是**本机**工具，跨站写请求没有正当场景。
+LOCAL_ORIGIN_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
 def _capture_text(cfg: Config, raw) -> str:
@@ -468,7 +489,7 @@ def _frame_bytes_of(body: dict, cfg: Config) -> bytes:
     return b""
 
 
-COCKPIT_VERSION = "4.0.0"
+COCKPIT_VERSION = "4.1.0"
 
 
 def _sync_serial_decoder(cfg, project: str, pid: str, deleted: bool) -> None:
@@ -1274,6 +1295,23 @@ def capabilities(cfg: Config, mgr: RunManager) -> dict:
                    # TX/RX 的 console 日志（M3-b2）—— 界面据此提示"服务端存有 N 条历史"
                    "console": _console_info(cfg)},
         "active_runs": mgr.list_active(),
+        # ★ 全部硬上限**在一处**列出来（C39c）：agent/面板不该靠读源码猜
+        #   "多大算太大"。改上限只改这里的常量，报告自动同步。
+        "limits": {
+            "http": {"body_bytes": MAX_BODY_BYTES, "drain_bytes": MAX_DRAIN_BYTES,
+                     "json_only": True, "local_origin_only": True},
+            "sse": {"conns": MAX_SSE_CONNS, "queue_max": QUEUE_MAX,
+                    "heartbeat_s": SSE_HEARTBEAT_S},
+            "capture": {"file_bytes": MAX_CAPTURE_FILE_BYTES},
+            "debug": {"sessions": max_debug_sessions(cfg),
+                      "lease_s": {"default": DEBUG_LEASE_DEFAULT_S,
+                                  "min": DEBUG_LEASE_MIN_S,
+                                  "max": DEBUG_LEASE_MAX_S},
+                      "audit_rows": DEBUG_AUDIT_MAX},
+            "xfer": {"max_file_bytes": 64 * 1024 * 1024,
+                     "timeout_s": ymodem_mod.DEFAULT_TIMEOUT_S,
+                     "retries": ymodem_mod.DEFAULT_RETRIES},
+        },
         "steps": {"all": list(run_mod.ALL_STEPS),
                   "default": list(run_mod.DEFAULT_STEPS),
                   "onhw": sorted(run_mod.ONHW_STEPS)},
@@ -1454,6 +1492,20 @@ def _qs_dsess(qs: dict) -> str:
 # ══════════════════════════════════════════════════════════════════
 #  调试会话管理（单会话 + 租约 + 互斥 + 审计）§7.7
 # ══════════════════════════════════════════════════════════════════
+def max_debug_sessions(cfg: Config) -> int:
+    """``elab.host.yaml: debug.max_sessions``（缺省 2，钳制 1–4）。
+
+    ★ 抽成模块函数（而不是只在 DebugManager 上做属性）：``capabilities()``
+      也要报这个上限，而它拿不到 DebugManager 实例 —— 上限只有一个事实源，
+      不能为了"取得到"复制一份常量（复制的下一步就是漂移）。
+    """
+    try:
+        raw = int(((cfg.host or {}).get("debug") or {}).get("max_sessions", 2))
+    except (TypeError, ValueError):
+        raw = 2
+    return max(1, min(raw, 4))
+
+
 def _debug_audit_path(cfg: Config) -> Path:
     return Path(cfg.root) / ".work" / "debug-audit.jsonl"
 
@@ -1509,7 +1561,9 @@ class DebugManager:
         self.log = log
         self._lock = threading.Lock()
         self._sessions: dict[str, dbgsess_mod.DebugSession] = {}
-        self._allow_write: dict[str, bool] = {}
+        #: session_id → 写权限**凭据**（不是简单 bool）。见 ``set_write`` 的 docstring：
+        #: 必须能回答"谁在什么时候、以什么理由给的，有没有被策略降过权"。
+        self._allow_write: dict[str, dict] = {}
         self._open_seq = 0
         self._seq = 0
         self._subs: dict[queue.Queue, str] = {}      # queue -> 过滤用 debug_session（""=全量）
@@ -1521,11 +1575,7 @@ class DebugManager:
     @property
     def max_sessions(self) -> int:
         """``elab.host.yaml: debug.max_sessions``（缺省 2，钳制 1–4）。"""
-        try:
-            raw = int(((self.cfg.host or {}).get("debug") or {}).get("max_sessions", 2))
-        except (TypeError, ValueError):
-            raw = 2
-        return max(1, min(raw, 4))
+        return max_debug_sessions(self.cfg)
 
     def list(self) -> list[dbgsess_mod.DebugSession]:
         with self._lock:
@@ -1553,8 +1603,11 @@ class DebugManager:
             "session": cur.snapshot() if cur is not None else None,
             "session_id": cur.session_id if cur is not None else "",
             "max_sessions": self.max_sessions,
-            "allow_write": (self._allow_write.get(cur.session_id, False)
-                            if cur is not None else False),
+            # 兼容旧前端：仍是 bool。详情走 write_grant（谁给的、什么时候）。
+            "allow_write": bool((self._allow_write.get(cur.session_id) or {})
+                                .get("granted", False)) if cur is not None else False,
+            "write_grant": (dict(self._allow_write.get(cur.session_id) or {})
+                            if cur is not None else {}),
         }
 
     def require(self, debug_session: str = "") -> dbgsess_mod.DebugSession:
@@ -1666,7 +1719,22 @@ class DebugManager:
                 plan, actor=actor, lease_s=lease, options=options or {},
                 open_seq=open_seq, emit=self._emit, log=self.log)
             self._sessions[sess.session_id] = sess
-            self._allow_write[sess.session_id] = bool(allow_write) and actor == "human"
+            # ★ 写权限是**凭据**，不是开关：
+            #   - granted 由"人类 + 显式请求"两者同时成立才为真；
+            #   - agent 请求 allow_write=true 时**不静默降权**，而是把"请求过、被
+            #     策略拒绝"记进凭据并回给调用方 —— 否则 agent 会以为拿到权限，
+            #     后续写操作全被拒，排查起来只能靠猜（竞品踩过这个坑）。
+            grant = {
+                "granted": bool(allow_write) and actor == "human",
+                "requested": bool(allow_write),
+                "actor": actor,
+                "at": time.time(),
+                "source": "open:explicit" if allow_write else "open:none",
+            }
+            if allow_write and actor != "human":
+                grant["denied"] = ("只有人类可以授予写权限："
+                                   f"actor={actor!r} 的请求已记录但未生效")
+            self._allow_write[sess.session_id] = grant
         sid = sess.session_id
         sess.bind_emit(lambda topic, data, _sid=sid: self._emit_for(_sid, topic, data))
         _debug_audit(self.cfg, {"action": "open", "session": sid,
@@ -1691,7 +1759,10 @@ class DebugManager:
                     "一个 CMSIS-DAP 探针同一时刻只能附着一颗芯片；换探针或先关另一会话")
             raise
         self.log(f"[debug] 会话 {sid} 打开：{project} ({actor})")
-        return {"session": snap, "session_id": sid, "sessions": self.snapshot()["sessions"]}
+        # 把写权限凭据回给调用方：申请了没拿到，必须当场知道原因。
+        return {"session": snap, "session_id": sid,
+                "sessions": self.snapshot()["sessions"],
+                "write_grant": dict(self._allow_write.get(sid) or {})}
 
     def close(self, *, debug_session: str = "", reason: str = "user-closed",
               resume: bool = True, actor: str = "human", force: bool = False) -> dict:
@@ -1714,18 +1785,69 @@ class DebugManager:
             self._allow_write.pop(sess.session_id, None)
 
     # ── 写权限（按会话）──────────────────────────────────────────
+    def _grant_of(self, session_id: str) -> dict:
+        return dict(self._allow_write.get(session_id) or {})
+
     def require_write(self, *, confirm: bool, debug_session: str = "") -> None:
         sess = self.require(debug_session)
-        if not self._allow_write.get(sess.session_id, False):
+        grant = self._grant_of(sess.session_id)
+        if not grant.get("granted"):
+            why = grant.get("denied") or "本会话从未请求过写权限"
             raise dbgsess_mod.DebugError(
-                "debug-write-denied", "会话未开启写权限",
-                "以人类身份重开会话并传 allow_write=true")
+                "debug-write-denied",
+                f"会话未开启写权限（{why}）",
+                "以人类身份在这些接口之一授予：POST /api/debug/write-grant "
+                "{\"allow\": true}，或重开会话时传 allow_write=true（仅 human 生效）")
         if not confirm:
             raise dbgsess_mod.DebugError("debug-bad-request", "写操作需要 confirm=true")
 
     def allow_write(self, debug_session: str = "") -> bool:
         sess = self.get(debug_session)
-        return bool(self._allow_write.get(sess.session_id, False)) if sess else False
+        return bool(self._grant_of(sess.session_id).get("granted")) if sess else False
+
+    def write_grant(self, debug_session: str = "") -> dict:
+        sess = self.get(debug_session)
+        return self._grant_of(sess.session_id) if sess else {}
+
+    def set_write(self, *, allow: bool, actor: str = "human",
+                  debug_session: str = "", reason: str = "") -> dict:
+        """显式授予 / 撤销写权限（``POST /api/debug/write-grant``）。
+
+        纪律（与竞品的"按来源分列 + 显式撤销"对齐，但落在我们自己的架构上）：
+
+        * **授予只认人类**：``allow=True`` 且 ``actor != "human"`` 一律拒绝，
+          而不是"反正也不生效，静默忽略"。静默会让 agent 误判自己拿到了权限。
+        * **撤销不设限**：降权在任何来源下都允许（安全方向），但要留凭据与审计。
+        * **撤销立即生效**：没有"下次会话再生效"的缓冲 —— 权限窗口必须与人
+          最后一次明确表态一致。
+        """
+        sess = self.require(debug_session)
+        before = self._grant_of(sess.session_id)
+        if allow and actor != "human":
+            raise dbgsess_mod.DebugError(
+                "debug-write-denied-by-policy",
+                f"只有人类可以授予写权限（请求来源 actor={actor!r}）",
+                "让面板/人类操作员点一次「允许写入」，或让人类以 allow_write=true 重开会话")
+        now = time.time()
+        grant = {
+            "granted": bool(allow),
+            "requested": True,
+            "actor": actor,
+            "at": now,
+            "source": "explicit:grant" if allow else "explicit:revoke",
+            "reason": reason or "",
+            "prev": {"granted": bool(before.get("granted", False)),
+                     "at": before.get("at")},
+        }
+        with self._lock:
+            self._allow_write[sess.session_id] = grant
+        _debug_audit(self.cfg, {"action": "write-grant" if allow else "write-revoke",
+                                "session": sess.session_id, "actor": actor,
+                                "reason": reason or "", "project": sess.plan.name})
+        self.log(f"[debug] 会话 {sess.session_id} 写权限 → "
+                 f"{'开启' if allow else '撤销'}（{actor}）")
+        return {"session": sess.session_id, "write_grant": dict(grant),
+                "allow_write": bool(allow)}
 
     # ── 租约回收 ────────────────────────────────────────────────
     def _lease_loop(self) -> None:
@@ -1917,6 +2039,8 @@ class CockpitHandler(BaseHTTPRequestHandler):
     _DEBUG_STATUS = {
         "debug-busy": 409, "debug-no-session": 409, "debug-target-running": 409,
         "debug-write-denied": 403, "debug-limit": 400, "debug-bad-request": 400,
+        # C39b：agent 试图自我授权写权限 —— 策略拒绝（不是"没权限"，是"不许给"）
+        "debug-write-denied-by-policy": 403,
         "debug-unavailable": 503, "debug-timeout": 504,
         "debug-rev-conflict": 409, "debug-svd-missing": 404,
         "debug-rtos-unavailable": 503, "debug-elf-missing": 409,
@@ -1967,8 +2091,58 @@ class CockpitHandler(BaseHTTPRequestHandler):
         except OSError:
             self.close_connection = True
 
+    def _guard_write(self) -> bool:
+        """写请求入口闸门（C39a）：拒跨站 + 拒非 JSON 类型。返回 False 表示已回错误。
+
+        为什么这两条必须做（不是"安全的锦上添花"）：
+
+        1. **Content-Type**：浏览器跨站可以用 ``text/plain`` 发"简单请求"，
+           **不触发 CORS 预检** —— 也就是说"我们没给 CORS 头"挡不住它，副作用
+           可能已经发生。所以任何显式的非 ``application/json`` 一律 415。
+        2. **Origin**：本机 HTTP 服务的真实威胁是 DNS rebinding（攻击者域名
+           解析到 127.0.0.1，浏览器当同源）。Origin 必须是本机，或与 Host 头
+           同源（用户把面板挂到局域网 IP 时仍可用）。
+        3. ``Sec-Fetch-Site: cross-site`` 是新浏览器主动声明的跨站标记，直接拒。
+
+        ★ 没有 Origin 的请求放行：curl / agent / 我们自己的 CLI 都不发它，
+          而它们本来就有本机文件系统权限，加限制只会挡自己人。
+        """
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        # ★ 唯一例外：/api/serial/xfer 走二进制 body 传文件。octet-stream 不是
+        #   浏览器"简单请求"（必触发预检），且下面的 Origin / Sec-Fetch-Site
+        #   两道检查照做 —— 跨站仍然进不来，只是不必把固件先 base64 塞进 JSON。
+        xfer_raw = (urlparse(self.path).path == "/api/serial/xfer"
+                    and ctype == "application/octet-stream")
+        if ctype and ctype != "application/json" and not xfer_raw:
+            self.close_connection = True
+            self._err(415, f"Content-Type 必须是 application/json（收到 {ctype}）："
+                           f"浏览器跨站可用 text/plain 绕过 CORS 预检，故一律拒绝")
+            return False
+        if (self.headers.get("Sec-Fetch-Site") or "").strip().lower() == "cross-site":
+            self.close_connection = True
+            self._err(403, "拒绝跨站写请求（Sec-Fetch-Site: cross-site）")
+            return False
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin:
+            host = (urlparse(origin).hostname or "").lower()
+            host_hdr = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]").lower()
+            if host not in LOCAL_ORIGIN_HOSTS and host != host_hdr:
+                self.close_connection = True
+                self._err(403, f"拒绝跨站写请求（Origin={origin}，"
+                               f"Host={self.headers.get('Host') or '?'}）")
+                return False
+        return True
+
     def _body(self) -> dict:
-        n = int(self.headers.get("Content-Length") or 0)
+        raw_n = self.headers.get("Content-Length") or "0"
+        try:
+            n = int(raw_n)
+        except (TypeError, ValueError):
+            self.close_connection = True
+            raise ElabError(f"Content-Length 非法：{raw_n!r}")
+        if n < 0:
+            self.close_connection = True
+            raise ElabError(f"Content-Length 非法：{n}")
         if not n:
             return {}
         if n > MAX_BODY_BYTES:
@@ -1983,6 +2157,120 @@ class CockpitHandler(BaseHTTPRequestHandler):
             return json.loads(raw.decode("utf-8"))
         except ValueError:
             raise ElabError("请求体不是合法 JSON")
+
+    def _xfer_file(self, u) -> None:
+        """POST /api/serial/xfer —— 驾驶舱一手传文件（XMODEM / YMODEM）。
+
+        ★ 为什么落临时文件而不是留在内存：``ymodem.send`` 要求 ``FileItem.path``
+          或整包 ``bytes``；后者对 16MB 固件等于在 HTTP 线程里再拷一份，前者
+          正好复用 CLI 那条 ``from_path`` 路径 —— 面板和命令行走同一套发送逻辑，
+          不会出现"网页能传、CLI 传不了"的分叉。
+        ★ 传完即删：请求体里可能就是固件，不该在磁盘上留第二份。
+        """
+        # 体积闸门（在读 body 之前，超限先读掉再回错，否则客户端只看到 RST）
+        raw_n = self.headers.get("Content-Length") or ""
+        try:
+            n = int(raw_n)
+        except (TypeError, ValueError):
+            self.close_connection = True
+            return self._err(400, "Content-Length 非法")
+        if n <= 0:
+            return self._err(400, "请求体为空：没有要传输的文件")
+        if n > MAX_XFER_BYTES:
+            self._drain_body(n)
+            self.close_connection = True
+            return self._err(400, f"文件 {n / 1048576:.1f} MB 超过上限 "
+                                  f"{MAX_XFER_BYTES // 1048576} MB")
+
+        # 文件名只取 basename，剔除路径分隔符与控制字符（防目录穿越 / 头注入）
+        name = (self.headers.get("X-Elab-File") or "").strip().replace("\\", "/")
+        name = name.rsplit("/", 1)[-1]
+        name = "".join(c if (32 <= ord(c) < 127 and c not in '<>:"|?*') else "_"
+                       for c in name)[:120].strip() or "firmware.bin"
+        proto = (self.headers.get("X-Elab-Proto") or "ymodem").strip().lower()
+        if proto not in ymodem_mod.PROTOCOLS:
+            return self._err(400, f"未知协议 {proto!r}：可选 "
+                                  f"{' / '.join(ymodem_mod.PROTOCOLS)}")
+
+        qs = parse_qs(u.query)
+        project = (qs.get("project") or [""])[0]
+        port = (qs.get("port") or [""])[0]
+        baud_s = (qs.get("baud") or [""])[0]
+        try:
+            baud = int(baud_s) if baud_s else 0
+        except ValueError:
+            return self._err(400, f"波特率非法：{baud_s!r}")
+
+        # C40e：监视会话、闭环、并发传输，三种占用都提前拦，别让用户拔插串口
+        busy = _serial_blocker(self.mgr)
+        if busy:
+            return self._err(409, (
+                f"有闭环正在跑（run={busy.get('run')}，"
+                f"步骤 {'/'.join(busy.get('steps') or [])}）—— 它要用串口/SWD（约束 N5）。"
+                f"等它跑完，或先取消它。"))
+        if serialmon_mod.status().get("active"):
+            return self._err(409, "串口监视正在占用端口：先关闭监视再传文件"
+                                  "（POST /api/serial/monitor action=close）")
+        if not _XFER_LOCK.acquire(blocking=False):
+            return self._err(409, "已有文件传输在进行中：同一时刻只允许一个")
+
+        fd, tmp_name = tempfile.mkstemp(prefix="elab-xfer-", suffix=".bin")
+        events: list[dict] = []
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                left = n
+                while left > 0:
+                    chunk = self.rfile.read(min(65536, left))
+                    if not chunk:
+                        return self._err(400, f"请求体提前结束：应收 {n} 字节，"
+                                              f"实收 {n - left} 字节")
+                    fh.write(chunk)
+                    left -= len(chunk)
+
+            target = serialtransport_mod.resolve(self.cfg, project, port=port, baud=baud)
+            if target.errors or not target.label:
+                return self._err(400, "；".join(target.errors) or target.reason
+                                 or "目标端口无法解析")
+
+            def on_progress(ev: dict) -> None:
+                if len(events) >= 120:
+                    return                       # 进度只留证据样本，不把响应撑大
+                events.append({k: ev.get(k) for k in ("file", "sent", "received",
+                                                      "total", "packets", "retries")})
+
+            logs: list[str] = []
+            io = serialtransport_mod.open(target, for_write=True)
+            with io:
+                res = ymodem_mod.send(
+                    io, [ymodem_mod.FileItem(name=name, path=Path(tmp_name))],
+                    proto=proto, on_progress=on_progress,
+                    log=lambda msg: logs.append(str(msg)[:200]) if len(logs) < 40 else None)
+            out = dict(res)
+            out.update({"ok": True, "code": "xfer-ok", "file": name, "size": n,
+                        "proto": proto, "port": target.label, "baud": target.baud,
+                        "progress": events, "logs": logs})
+            # 先删再回：客户端看到 ok 时，固件副本必须已经不在磁盘上
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            return self._json(out)
+        except ymodem_mod.XferError as exc:
+            # 与 widget/run 同一纪律：动作执行了但失败，仍回 200 + ok:false
+            return self._json({"ok": False, **exc.as_dict(),
+                               "error": exc.message,   # 前端统一读 error
+                               "file": name, "size": n, "proto": proto,
+                               "progress": events})
+        except OSError as exc:
+            return self._json({"ok": False, "code": "xfer-open-failed",
+                               "error": str(exc), "file": name, "size": n,
+                               "proto": proto, "progress": events})
+        finally:
+            _XFER_LOCK.release()
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
 
     # ── 路由 ────────────────────────────────────────────────────
     def do_GET(self):                                  # noqa: N802
@@ -2267,8 +2555,23 @@ class CockpitHandler(BaseHTTPRequestHandler):
         return self.do_GET()
 
     def do_POST(self):                                 # noqa: N802
+        if not self._guard_write():
+            return
         u = urlparse(self.path)
         try:
+            if u.path == "/api/serial/xfer":
+                return self._xfer_file(u)
+            if u.path == "/api/debug/write-grant":
+                # 写权限的显式授予 / 撤销（C39b）：
+                # 授予只认人类；撤销任何来源都可（安全方向），但都留审计。
+                # ★ 路径不能叫 /api/debug/write —— 那个已被"写变量/内存/寄存器"占用。
+                body = self._body()
+                return self._json(self.dbg.set_write(
+                    allow=bool(body.get("allow")),
+                    actor=str(body.get("actor") or "human"),
+                    debug_session=str(body.get("debug_session") or ""),
+                    reason=str(body.get("reason") or ""),
+                ))
             if u.path == "/api/debug/session":
                 body = self._body()
                 return self._json(self.dbg.open(
@@ -2735,7 +3038,8 @@ class CockpitHandler(BaseHTTPRequestHandler):
                         reconnect=body.get("reconnect"),
                         log_profile=str(body.get("log_profile") or ""),
                         transport=str(body.get("transport") or ""),
-                        net=body.get("net"))
+                        net=body.get("net"),
+                        rtt=body.get("rtt"))
                     return self._json(res, 200)
                 if action == "close":
                     return self._json(serialmon_mod.close_session(), 200)
@@ -3158,6 +3462,8 @@ class CockpitHandler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):                               # noqa: N802
         """``DELETE /api/debug/session`` —— 关闭会话并恢复运行（D8/C36）。"""
+        if not self._guard_write():
+            return
         u = urlparse(self.path)
         try:
             if u.path != "/api/debug/session":

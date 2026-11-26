@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 400" font-family="'Microsoft YaHei','PingFang SC',sans-serif">
+  <defs>
+    <marker id="ar6" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"/>
+  </defs>
+  <style>
+    .t{fill:#1f2937;font-size:13px}
+    .tt{fill:#0f172a;font-size:16px;font-weight:bold}
+    .b{fill:#1f2937;font-size:12.5px;font-weight:bold}
+    .s{fill:#475569;font-size:11.5px}
+    .mono{font-family:Consolas,monospace;font-size:11px;fill:#334155}
+  </style>
+  <rect width="680" height="400" fill="#ffffff"/>
+  <text x="24" y="30" class="tt">最危险的缺陷：YMODEM 静默截断，三层全报成功</text>
+  <text x="24" y="50" class="s">49 包只写进 34 包（70.3%）；主机 100%、boot 打印 done，设备上 APP 却是一半空片。</text>
+
+  <!-- flash 条 -->
+  <g transform="translate(60,80)">
+    <text x="0" y="0" class="b">设备 Flash @0x08010000（448K 分区）</text>
+    <rect x="0"   y="14" width="240" height="34" fill="#86efac" stroke="#16a34a" rx="3"/>
+    <rect x="244" y="14" width="104" height="34" fill="#fecaca" stroke="#dc2626" rx="3"/>
+    <text x="120" y="35" text-anchor="middle" class="t">前 34 包已写入 ✓</text>
+    <text x="296" y="35" text-anchor="middle" class="t" fill="#7f1d1d">全 0xFF</text>
+    <text x="296" y="64" text-anchor="middle" class="mono">偏移 0x8800 = 34×1024</text>
+    <text x="0" y="64" class="s">向量表 / Reset 都在 → 启动看似正常</text>
+  </g>
+
+  <!-- HardFault 路径 -->
+  <g transform="translate(60,170)">
+    <text x="0" y="0" class="b">APP 的死亡路径（SWD 取证）</text>
+    <rect x="0"   y="14" width="150" height="40" fill="#f1f5f9" stroke="#94a3b8" rx="4"/>
+    <text x="75"  y="30" text-anchor="middle" class="t">Reset_Handler</text>
+    <text x="75"  y="46" text-anchor="middle" class="s">前 34KB 代码正常跑</text>
+    <rect x="185" y="14" width="170" height="40" fill="#f1f5f9" stroke="#94a3b8" rx="4"/>
+    <text x="270" y="30" text-anchor="middle" class="t">__libc_init_array</text>
+    <text x="270" y="46" text-anchor="middle" class="mono">pc=0x0801AC38（空片）</text>
+    <rect x="390" y="14" width="200" height="40" fill="#fee2e2" stroke="#dc2626" rx="4"/>
+    <text x="490" y="30" text-anchor="middle" class="t">HardFault_Handler</text>
+    <text x="490" y="46" text-anchor="middle" class="s">CFSR=0x00010000 UNDEFINSTR</text>
+    <line x1="150" y1="34" x2="181" y2="34" stroke="#64748b" marker-end="url(#ar6)"/>
+    <line x1="355" y1="34" x2="386" y2="34" stroke="#dc2626" marker-end="url(#ar6)"/>
+  </g>
+
+  <!-- 三层假成功 -->
+  <g transform="translate(60,258)">
+    <text x="0" y="0" class="b">为什么三层都没拦住（这也是"假成功"的经典形态）</text>
+    <rect x="0"   y="14" width="180" height="42" fill="#fffbeb" stroke="#d97706" rx="4"/>
+    <text x="90"  y="32" text-anchor="middle" class="t">主机：100% 显示</text>
+    <text x="90"  y="48" text-anchor="middle" class="s">它只知道自己发完了</text>
+    <rect x="195" y="14" width="180" height="42" fill="#fffbeb" stroke="#d97706" rx="4"/>
+    <text x="285" y="32" text-anchor="middle" class="t">boot：打印 done</text>
+    <text x="285" y="48" text-anchor="middle" class="s">没做片内回读校验</text>
+    <rect x="390" y="14" width="190" height="42" fill="#fffbeb" stroke="#d97706" rx="4"/>
+    <text x="485" y="32" text-anchor="middle" class="t">设备：跳 APP 不报错</text>
+    <text x="485" y="48" text-anchor="middle" class="s">要到执行到空片才炸</text>
+  </g>
+
+  <text x="24" y="344" class="s">修复三件套：RX 缓冲 1024 → 8192（包内绕回）+ NAK 前 flush_rx（残渣错位）+ 写后回读 CRC32（C40j，截断必被抓）。</text>
+  <text x="24" y="366" class="s">修后同路径实测：verified=1，readback 0x2CE4AE2D == 接收 CRC；dump 逐字节比对一致。</text>
+</svg>

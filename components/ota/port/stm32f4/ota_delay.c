@@ -31,3 +31,14 @@ void OtaDelay_Us(uint32_t us)
         __NOP();
     }
 }
+
+/**
+ * @brief 毫秒节拍（诊断用：让 YMODEM 能报"每包花多久"）
+ *
+ * 与 OtaDelay_Ms 同源（HAL_GetTick），不额外占用定时器。
+ * 其它平台未实现时由 ota_ymodem.c 的弱引用兜底（返回 0，不打印耗时）。
+ */
+uint32_t OtaDelay_Tick(void)
+{
+    return HAL_GetTick();
+}

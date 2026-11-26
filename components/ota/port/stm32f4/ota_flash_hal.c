@@ -86,6 +86,13 @@ void OtaFlashHal_ErasePage(uint32_t page_addr)
 void OtaFlashHal_ProgramWord(uint32_t addr, uint32_t data)
 {
     HAL_FLASH_Unlock();
+    /* ★ 每次编程前清错误标志：大批量 WritePacket（例如 YMODEM 整片写）之后，
+       SR 里可能残留 OPERR/PGPERR/PGSERR。F4 的 HAL_FLASH_Program 入口先走
+       FLASH_WaitForLastOperation，见到残留错误就**直接返回 HAL_ERROR 且不编程**
+       —— 表现是"前面几千字都写对，最后几条状态/bank 记录静默丢失"。
+       实弹：YMODEM 传 44320 字节逐字节正确，但随后的 bank 记录读回 0xFFFFFFFF。 */
+    __HAL_FLASH_CLEAR_FLAG(FLASH_FLAG_EOP | FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR |
+                           FLASH_FLAG_PGAERR | FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
     (void)HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, addr, (uint64_t)data);
     HAL_FLASH_Lock();
 }
@@ -146,6 +153,9 @@ void OtaFlashHal_WritePacket(uint32_t addr, const uint32_t *data, uint32_t words
 {
     HAL_FLASH_Unlock();
     for (uint32_t i = 0; i < words; i++) {
+        /* 每字前清错误位（见 ProgramWord 注释）；只清标志不动数据，幂等 */
+        __HAL_FLASH_CLEAR_FLAG(FLASH_FLAG_EOP | FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR |
+                               FLASH_FLAG_PGAERR | FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
         (void)HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD,
                                 addr + i * 4, (uint64_t)data[i]);
     }

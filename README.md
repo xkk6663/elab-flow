@@ -90,6 +90,10 @@ ELAB-Flow 做的是 **"一套工具链和流程跑不同芯片"**，不是"一�
 
 `elab loop -p <name>` 依次跑五个阶段，每步都留下可 grep 的证据行；也可只跑一步（`elab run --steps build`）。串口判据给出三态结论：`ok` / `failed` / `inconclusive`（能开但没收到约定关键字 = 未验证，不冒充成功）。
 
+没有探针、只有一根串口线时：`elab xfer send -p <name> --file fw.bin`（XMODEM / XMODEM-1K / YMODEM，走目标自己的 bootloader）。
+
+串口被业务占满、又要看日志时：`elab rtt tail -p <name>`（SEGGER RTT，走调试线不占 UART；`elab rtt find` 先看控制块与通道，`--ram-image` 可离线分析 RAM 快照）。
+
 <div align="center">
 <table>
 <tr>
@@ -471,8 +475,9 @@ docs/**                   教程、设计约束、架构分析
 | 06 | [CLI 终端闭环 · 真机 5 阶段](docs/tutorials/06-CLI终端闭环上手.md) | 只想用命令行 |
 | 07 | [串口面板使用](docs/tutorials/07-串口面板使用.md) | 发送 / 历史 / 定时 · 三链路 / 波形游标 |
 | 08 | [串口压力测试报告 · STM32F411CEU6](docs/tutorials/08-串口压力测试报告_STM32F411CEU6.md) | 高吞吐与丢数判定 |
+| 10 | [固件侧 RTT 与 OTA 优化上手 · STM32F411CEU6](docs/tutorials/10-固件侧RTT与OTA优化上手_STM32F411CEU6.md) | `rtt tail/send` 双向 · 邮筒触发 OTA · 回读校验 |
 
-深度文档（架构 / 设计约束 C1–C36 / ICD / OTA）见 [docs/README.md](docs/README.md)，版本历史见 [CHANGELOG.md](CHANGELOG.md)。
+深度文档（架构 / 设计约束 C1–C40 / ICD / OTA）见 [docs/README.md](docs/README.md)，版本历史见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 已知限制
 

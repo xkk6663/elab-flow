@@ -102,7 +102,11 @@ function(elab_use_component target name)
     if(TARGET ${name}_core)
         target_link_libraries(${target} ${name}_core)
     endif()
-    target_link_libraries(${target} ${name}_port_${COMP_PLATFORM})
+    # ★ 纯 core 组件（如 rtt）没有 port 库：无条件链 ${name}_port_<plat>
+    #   会把一个不存在的库名当 -l 参数塞给 ld，构建期直接失败。
+    if(TARGET ${name}_port_${COMP_PLATFORM})
+        target_link_libraries(${target} ${name}_port_${COMP_PLATFORM})
+    endif()
     target_link_libraries(${target} -Wl,--end-group)
 
     # ---- 芯片 SDK include / define 传导 ----
