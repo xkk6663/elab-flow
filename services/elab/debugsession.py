@@ -28,6 +28,7 @@ from . import svd as svd_mod
 from . import rtos as rtos_mod
 from ._winproc import spawn
 from .config import to_fwd
+from .errors import DebugError          # ★ P2-b：类型不隶属本模块，见 errors.py
 from .gdbmi import MiError, MiSession
 from .plan import Plan
 
@@ -54,20 +55,8 @@ def register_writable(name: str) -> bool:
     return bool(_REG_WRITE_RE.match(n)) and n not in _REG_READONLY
 
 
-class DebugError(RuntimeError):
-    """带错误码的调试异常（HTTP 层据此映射 §6.3 错误码表）。"""
-
-    def __init__(self, code: str, message: str, hint: str = ""):
-        super().__init__(message)
-        self.code = code
-        self.message = message
-        self.hint = hint
-
-    def as_dict(self) -> dict:
-        d = {"code": self.code, "message": self.message}
-        if self.hint:
-            d["hint"] = self.hint
-        return d
+# ★ 架构审查 P2-b：错误类型搬到 ``elab.errors``（``debugstore`` 也要构造它，
+#   类型不该住在会话运行时里）。这里保留同名引用，既有 ``except DebugError`` 不变。
 
 
 def free_port() -> int:

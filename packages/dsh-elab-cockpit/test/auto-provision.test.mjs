@@ -91,10 +91,34 @@ function make(opts, provisionerOpts = {}) {
   return { provisioner, ...h }
 }
 
-test('默认内核版本可被环境包清单/UI 共用', () => {
-  // 不写死版本字面量：断言「插件默认下载的内核版本 == 内核仓库当前版本」，
-  // 两者必须同步 bump（写死字面量则每次内核发版都要改测试，必然漂移）。
-  assert.equal(DEFAULT_KERNEL_VERSION, readKernelVersion())
+test('默认内核版本：不得超前于仓库内核；落后必须是有记录的"待发布"', () => {
+  // ★ 这条曾经断言"必须相等"。但真实发布节奏是：内核先 bump、插件等 GitHub Release
+  //   上线后才跟着指向新版本（否则 auto-provision 会去下一个不存在的归档）。
+  //   所以正确的不变量是**方向**：插件默认版本 ≤ 仓库内核版本；
+  //   落后时必须在 CHANGELOG 留下"待发布/尚未上线"的记录，否则视为漏同步。
+  const kernel = readKernelVersion()
+  const vp = (v) => String(v).split('.').map((n) => Number.parseInt(n, 10) || 0)
+  const cmp = (a, b) => {
+    const [x, y] = [vp(a), vp(b)]
+    for (let i = 0; i < Math.max(x.length, y.length); i += 1) {
+      const d = (x[i] ?? 0) - (y[i] ?? 0)
+      if (d !== 0) return d
+    }
+    return 0
+  }
+  assert.ok(
+    cmp(DEFAULT_KERNEL_VERSION, kernel) <= 0,
+    `插件默认内核 ${DEFAULT_KERNEL_VERSION} 高于仓库内核 ${kernel}：会自动下载一个不存在的归档`,
+  )
+  if (DEFAULT_KERNEL_VERSION !== kernel) {
+    const changelog = readFileSync(new URL('../../../CHANGELOG.md', import.meta.url), 'utf8')
+    const escaped = DEFAULT_KERNEL_VERSION.replace(/\./g, '\\.')
+    assert.match(
+      changelog,
+      new RegExp(`DEFAULT_KERNEL_VERSION[^\\n]*${escaped}[^\\n]*(待|pending|尚未)`),
+      `插件默认内核落后于仓库（${DEFAULT_KERNEL_VERSION} < ${kernel}），CHANGELOG 必须写明"待发布"——要么同步 bump，要么补一句记录`,
+    )
+  }
   // 常量与清单无绑定关系（这里只断言它非空且形状合法）
   assert.match(DEFAULT_KERNEL_VERSION, /^[0-9]+\.[0-9]+(\.[0-9]+)?$/)
   // findPack 至少能被调用（导入路径正确）

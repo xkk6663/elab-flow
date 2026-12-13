@@ -403,6 +403,9 @@ export async function serialWidget(deps, args) {
 }
 /**
  * `elab_serial` 门面的动作分发（monitor 的子动作在 `op`）。
+ *
+ * ★ 读字节/等一行**不在这里**：统一走细粒度 `elab_serial_read` / `elab_serial_wait`
+ *   （同一份实现，门面不再留等价入口，避免两套枚举漂移）。
  */
 export async function serialAction(deps, action, args) {
     switch (action) {
@@ -416,10 +419,6 @@ export async function serialAction(deps, action, args) {
             return serialDecoded(deps, args);
         case 'stats':
             return serialStats(deps, args);
-        case 'read':
-            return serialRead(deps, args);
-        case 'wait':
-            return serialWait(deps, args);
         case '':
             // 兼容旧版直写用法：elab_serial(project, data) —— action 缺省且带 data → write
             if (args.data !== undefined)
@@ -427,13 +426,13 @@ export async function serialAction(deps, action, args) {
             return {
                 ok: false,
                 code: 'missing-action',
-                note: 'action 必须是 monitor/write/decode/decoded/stats/read/wait（带 data 时可省略，缺省=write）',
+                note: 'action 必须是 monitor/write/decode/decoded/stats（带 data 时可省略，缺省=write）；读字节用 elab_serial_read，等一行用 elab_serial_wait',
             };
         default:
             return {
                 ok: false,
                 code: 'bad-action',
-                note: `action 必须是 monitor/write/decode/decoded/stats/read/wait：${action}`,
+                note: `action 必须是 monitor/write/decode/decoded/stats：${action}；读字节用 elab_serial_read，等一行用 elab_serial_wait`,
             };
     }
 }

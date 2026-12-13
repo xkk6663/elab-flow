@@ -554,6 +554,16 @@ export function CockpitPane(props: CockpitPaneProps): ReactNode {
       }
       const buf = buffersRef.current.build
       pushLine(buf, { text: '── 只读预览（不会执行）──', tone: 'warn', step: 'preview' })
+      // ★ 参数快照（S1 只算不拦）：人按下"跑全闭环"之前，先看见自己同意的是哪一份参数。
+      //   恒等/比对都在内核（plandigest.py），这里**只显示不复算**。
+      const dg = p.digest
+      if (dg && dg.plan_digest) {
+        pushLine(buf, {
+          text: `参数快照 ${dg.plan_digest}（确认 = 这一份参数）`,
+          tone: 'warn',
+          step: 'preview',
+        })
+      }
       for (const l of lines) if (l !== '') pushLine(buf, { text: l, tone: 'normal', step: 'preview' })
       bumpTail()
       setChannel('build')

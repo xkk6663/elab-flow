@@ -30,7 +30,7 @@ loopback HTTP ICD 与它说话 —— **工具层没有业务逻辑，业务变�
   （等待结束或请用户点「■ 取消」，不要重试刷屏）。
 - **串口互斥**：串口监视会话占用时，含烧录/调试的 run → `serial-busy`
   （先请用户在「串口」通道点「关闭监视」）。
-- **串口写 / 适配写盘**：`elab_serial(action="write")` / `elab_pkg(action="adapt", write=true)` 需要 `allowAgentWrite`
+- **串口写 / 适配写盘**：`elab_serial(action="write")` / `elab_adapt(write=true)` 需要 `allowAgentWrite`
   （默认关）。被拒时告诉用户怎么开，不要绕路。
 - 工具返回里有 `run` id —— 后续 `elab_log` / `elab_run(action="cancel")` 用得上，别丢。
 

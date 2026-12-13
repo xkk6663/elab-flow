@@ -5,9 +5,12 @@
  *  - 原来 27 个工具一次性全注册，27 份 schema 常驻 agent 上下文；而且**两头都失衡**：
  *    过度平铺（serial_read/decoded/decode/wait 语义重叠，agent 得自己猜），
  *    过度聚合（elab_frame_profile 一个工具背 12 个动作）。
- *  - 现在是**混合门面**：6 个门面（run / serial / debug / frame / frame_learn / pkg）
+ *  - 现在是**混合门面**：7 个门面（run / serial / debug / frame / frame_learn / pkg / modbus）
+ *    + 1 个单动作工具（adapt）
  *    + 8 个细粒度高频入口（status / guide / log / serial_read / serial_wait /
- *    serial_capture / serial_widget / debug_inspect）= 14 个注册工具。
+ *    serial_capture / serial_widget / debug_inspect）= 16 个注册工具。
+ *    ★ 工具数量以 `Object.keys(TOOL_CONTRACTS).length` 为准（有守卫测试断言），
+ *      本注释与 README 只是导语，不再作为计数事实源。
  *  - 意图树（group → action + 同义词 + 前置条件）在 domain/tools.ts，
  *    `elab_guide` 按 topic 取用 —— agent 找工具的路径从「猜名字」变成「选意图」。
  *
@@ -20,7 +23,7 @@
  *  - 工具契约（name/description/parameters）属 **domain**，本文件只提供执行。
  */
 
-import { TOOL_CONTRACTS, type ToolContract } from '../../domain/tools.ts'
+import { TOOL_CONTRACTS, callKind, type ToolContract } from '../../domain/tools.ts'
 
 import { debugAction, debugInspect } from './debug-ops.ts'
 import { frameAction, frameLearnAction } from './frame-ops.ts'
@@ -28,7 +31,7 @@ import { AGENT_USAGE, agentGuidePayload } from './guide.ts'
 import { legacyToolDefinitions } from './legacy.ts'
 import { modbusAction } from './modbus-ops.ts'
 import { statusSnapshot } from './overview-ops.ts'
-import { pkgAction } from './pkg-ops.ts'
+import { adaptTool, pkgAction } from './pkg-ops.ts'
 import { jsonOutput, makeTool, type ToolsDeps } from './runtime.ts'
 import { logTail, runAction } from './run-ops.ts'
 import { serialAction, serialCapture, serialRead, serialWait, serialWidget } from './serial-ops.ts'
@@ -40,8 +43,8 @@ export type { ToolsDeps } from './runtime.ts'
 
 /**
  * 注册面模式（Config.toolMode）：
- *  - facade（默认）：只注册 14 个新工具 —— 上下文最省；
- *  - both：额外注册 17 个旧名别名（过渡期用，别名带废弃提示）。
+ *  - facade（默认）：只注册全部新工具（数量见 TOOL_CONTRACTS）—— 上下文最省；
+ *  - both：额外注册全部旧名别名（过渡期用，别名带废弃提示）。
  *
  * ★ 没有 'legacy' 模式：旧实现并没有第二份代码（门面动作就是旧实现），
  *   'both' 已经覆盖「按旧写法调用」的需求，再留一个纯旧面只是多一份上下文。
@@ -64,6 +67,7 @@ const IMPLS: Record<string, (deps: ToolsDeps, args: any) => Promise<unknown>> = 
   elab_frame: async (deps, args) => frameAction(deps, String(args?.action ?? ''), args ?? {}),
   elab_frame_learn: async (deps, args) => frameLearnAction(deps, String(args?.action ?? ''), args ?? {}),
   elab_pkg: async (deps, args) => pkgAction(deps, String(args?.action ?? ''), args ?? {}),
+  elab_adapt: async (deps, args) => adaptTool(deps, args ?? {}),
   elab_modbus: async (deps, args) => modbusAction(deps, String(args?.action ?? ''), args ?? {}),
 }
 
@@ -82,7 +86,8 @@ const TITLES: Record<string, string> = {
   elab_debug_inspect: 'elab 读调试数据',
   elab_frame: 'elab 帧协议 profile',
   elab_frame_learn: 'elab 协议自学习',
-  elab_pkg: 'elab 芯片包与工程接入',
+  elab_pkg: 'elab 芯片包',
+  elab_adapt: 'elab 工程接入',
   elab_modbus: 'elab Modbus RTU 主站',
 }
 
@@ -131,7 +136,7 @@ export function registerElabTools(
         output: jsonOutput,
         presentCall: (args: unknown) => ({
           card: 'generic',
-          kind: contract.kind,
+          kind: callKind(contract, args),
           title: titleFor(contract, args),
         }),
         async execute(args: any) {

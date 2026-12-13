@@ -6,8 +6,8 @@
 —— 驾驶舱只是 HTTP 载体，词汇不该挂在载体上；CLI 与内核编排也要能引用同一份。
 
 覆盖：
-1. 展示侧清单（flow.STEP_META）与执行侧清单（run.ALL_STEPS）**一一对应**
-   —— 少一个步骤 = 面板上出现一个没有标签的按钮；
+1. 展示侧清单（flow.STEP_META）与执行侧清单（flow.ALL_STEPS，`run.ALL_STEPS` 为其别名）
+   **一一对应** —— 少一个步骤 = 面板上出现一个没有标签的按钮；
 2. 三档定义的步骤都在清单里，且档位 id 唯一；
 3. label / channel / plan 查询helper 的行为（含项目级覆盖与未知项退化）；
 4. 驾驶舱**不得**再内联一份流程清单（唯一事实源守卫，防止将来又分叉）。
@@ -30,12 +30,23 @@ from elab import run as run_mod                          # noqa: E402
 
 class FlowManifestTest(unittest.TestCase):
     def test_step_meta_covers_all_steps(self) -> None:
-        """展示侧清单必须覆盖执行侧的全部步骤（双向一致，不多不少）。"""
+        """展示侧清单必须覆盖执行侧的全部步骤（双向一致，不多不少）。
+
+        ★ 2026-12-12 起 ``ALL_STEPS`` 与 ``STEP_META`` 同居 ``flow.py``：
+        断言从"两份比对"升级为"**同一份**"，另加一条身份断言钉住
+        ``run.ALL_STEPS`` 只是别名 —— 编排层不得再自存一份清单。
+        """
         self.assertEqual(
             set(flow.STEP_META),
-            set(run_mod.ALL_STEPS),
-            "STEP_META 与 run.ALL_STEPS 不一致：新增步骤时两处都要改",
+            set(flow.ALL_STEPS),
+            "STEP_META 与 ALL_STEPS 不一致：新增步骤时两处都要改",
         )
+        self.assertIs(
+            run_mod.ALL_STEPS,
+            flow.ALL_STEPS,
+            "run.ALL_STEPS 必须是 flow.ALL_STEPS 的别名（不得重新定义一份）",
+        )
+        self.assertIs(run_mod.TOOL_PREFIX, flow.TOOL_PREFIX)
 
     def test_step_meta_shape(self) -> None:
         for step, meta in flow.STEP_META.items():

@@ -5,7 +5,7 @@
  * 但老 skill、老脚本、老记忆里还写着它们 —— 直接消失会打断正在进行的会话。
  * 这里按 `Config.toolMode` 决定是否把旧名作为**别名工具**注册：
  *
- *   facade（默认）：只注册 12 个新工具 —— 上下文最省，agent 走意图树；
+ *   facade（默认）：只注册新工具（数量见 TOOL_CONTRACTS）—— 上下文最省，agent 走意图树；
  *   both           ：新工具 + 旧名别名（过渡期用，别名描述带废弃提示）；
  *   legacy         ：只注册旧名（回退开关，出问题时用）。
  *
@@ -92,13 +92,8 @@ const LEGACY_SPECS: Record<string, LegacySpec> = {
   },
   elab_debug_wait: { tool: 'elab_debug', action: 'wait', params: ['after_seq', 'timeout_s'], use: '等待下一个 stop' },
   elab_debug_close: { tool: 'elab_debug', action: 'close', params: ['resume'], use: '关闭调试会话并恢复运行' },
-  elab_adapt: {
-    tool: 'elab_pkg',
-    action: 'adapt',
-    params: ['path', 'write', 'name'],
-    extra: { path: { type: 'string', required: true, description: '工程目录绝对路径' } },
-    use: '把工程目录接入 elab',
-  },
+  // ★ elab_adapt 已升为**一等工具**（TOOL_CONTRACTS 里有它）→ 不再建别名；
+  //   旧调用形态（path/write/name）与新工具参数一致，直接可用。
 }
 
 /** elab_frame_profile 特殊：一个旧名拆到两个新工具（管理 / 自学习）。 */

@@ -25,7 +25,7 @@
 > **当前版本**：内核 **v4.0.0** · DSH 插件 **1.0.0**
 > v4.0.0 是大版本：新增 **Modbus RTU 主站**（点表 / 轮询 / 批量读写 / 面板）、
 > 工具链 Provider 架构、帧协议补强与 **Agent 自学习协议**，
-> 并把 DSH agent 工具面从 27 个平铺工具收敛为 **15 个混合入口**（破坏性变更，
+> 并把 DSH agent 工具面从 27 个平铺工具收敛为 **16 个混合入口**（破坏性变更，
 > 过渡期见 [`toolMode: both`](packages/dsh-elab-cockpit/README.md)）。
 > 完整变更见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -351,23 +351,41 @@ HTTP 配套端点（都在 `http://127.0.0.1:8333`）：
 
 #### 在 DSH 界面里用？（可选）
 
-装插件后是另一套入口：右栏 ELAB 面板 + 15 个 `elab_*` 工具（**混合门面**：7 个门面 + 8 个高频细粒度；
+装插件后是另一套入口：右栏 ELAB 面板 + 16 个 `elab_*` 工具（**混合门面**：7 个门面 + 1 个单动作 + 8 个高频细粒度；
 写硬件 / 写盘受 `allowAgentWrite` 门控，默认关）。
 完整调用教程见 [插件 README](packages/dsh-elab-cockpit/README.md#dsh-界面agent-调用教程跨工程生效)，这里只列工具面：
 
 | 组 | 工具 |
 |---|---|
 | 看 | `elab_status`（现状）· `elab_guide`（意图树 + 旧名迁移表）· `elab_log`（日志） |
-| 闭环 | `elab_run`（`action=build/triple/loop/step/preview/cancel`） |
-| 串口 | `elab_serial`（`action=monitor/write/decode/decoded/stats/read/wait`）· `elab_serial_read` · `elab_serial_wait` · `elab_serial_capture` · `elab_serial_widget` |
-| 调试 | `elab_debug`（`action=open/control/inspect/breakpoint/wait/close`）· `elab_debug_inspect` |
+| 闭环 | `elab_run`（`action=build/triple/loop/step/preview/cancel/runs/prune`） |
+| 串口 | `elab_serial`（`action=monitor/write/decode/decoded/stats`）· `elab_serial_read` · `elab_serial_wait` · `elab_serial_capture` · `elab_serial_widget` |
+| 调试 | `elab_debug`（`action=open/control/breakpoint/wait/close`）· `elab_debug_inspect` |
 | 帧协议 | `elab_frame`（`action=list/get/preview/save/delete/encode/templates/import`）· `elab_frame_learn`（`action=learn/verify/auto/codegen`） |
 | Modbus | `elab_modbus`（`action=meta/status/open/close/read/write/start/stop/transactions/map`） |
-| 工程与包 | `elab_pkg`（`action=status/search/install/activate/remove/update/verify/adapt`） |
+| 工程与包 | `elab_pkg`（`action=status/search/install/activate/remove/update/verify`）+ `elab_adapt`（工程接入） |
 
 > 旧名（`elab_triple` / `elab_frame_profile` / `elab_debug_open` …）已收进对应门面；
 > 需要过渡期时把插件配置 `toolMode: both` 打开，旧名会作为带废弃提示的别名一并注册。
 > 完整意图树（每个动作的同义词与前置条件）用 `elab_guide` 按 `topic` 取。
+
+#### 没有 DSH、也不想自己写 HTTP？用 MCP（stdio）
+
+`services/elab_mcp/` 是一个 **stdlib-only** 的 stdio MCP 服务器：把上面那套 HTTP ICD 收成
+**10 个意图级工具**，Claude Code / Cursor / Codex / 自研 harness 加一行配置就能用，不必自己写客户端。
+
+```json
+{ "mcpServers": { "elab": {
+  "command": "python", "args": ["-m", "elab_mcp.server"],
+  "env": { "PYTHONPATH": "<ELAB_ROOT>/services" } } } }
+```
+
+- 工具面：`elab_status` / `elab_projects` / `elab_plan` / `elab_run` / `elab_run_status` /
+  `elab_log` / `elab_cancel` / `elab_serial_session` / `elab_serial_read` / `elab_serial_wait`。
+- **只读优先**：写串口、Modbus 写、`pkg install/adapt` 落盘、帧协议 save 一律不进来；
+  `elab_serial_session` 只负责开关**监视**会话（`actor=agent`，`allow_agent_write=false`），读字节走 `elab_serial_read`。
+- 本机默认自启驾驶舱、退出只关自己拉起的那个；跨机用 `ELAB_COCKPIT_URL` + `ELAB_COCKPIT_TOKEN`（或 SSH 隧道）。
+- 详细契约（参数、错误信封、自检）：[docs/agent/MCP.md](docs/agent/MCP.md)。
 
 ### ⑪ Modbus RTU 主站：点表驱动的工业总线（F411 从站实机）
 
@@ -451,6 +469,7 @@ packs/official|installed  芯片适配包（芯片参数/指纹；骨架仓不�
 providers/official|installed 工具链 provider（声明式命令模板；installed/ 不入库）
 market/index.json         零服务器社区市场索引（packs + providers）
 packages/dsh-elab-cockpit DSH 插件（面板 / 进程托管 / elab_* 工具）
+services/elab_mcp/**     MCP 服务器（stdio JSON-RPC 薄客户端，10 个意图级工具，只走 HTTP）
 projects/**               工程接入 YAML
 examples/**               实弹样例（F411 OTA、STM32/AT32 工程、ESP32-S31 心跳）
 tests/ · ci/              内核测试与本地/云端门禁
@@ -466,7 +485,7 @@ docs/**                   教程、设计约束、架构分析
 
 | # | 教程 | 适合 |
 |---|---|---|
-| 00 | [项目全览与架构解读](docs/tutorials/00-项目全览与架构解读.md) | **先读这篇**：功能全图 + 四层架构 + **agent 可调用面全览（15 个工具 / HTTP / CLI）** |
+| 00 | [项目全览与架构解读](docs/tutorials/00-项目全览与架构解读.md) | **先读这篇**：功能全图 + 四层架构 + **agent 可调用面全览（16 个工具 / HTTP / CLI）** |
 | 01 | [芯片开发上手 · 独立 WebUI 全流程](docs/tutorials/01-芯片开发上手_独立WebUI.md) | 换新芯片 / 新板，先过心跳第一关 |
 | 02 | [市场适配包贡献](docs/tutorials/02-市场适配包贡献.md) | 给新厂商做适配包并上市场 |
 | 03 | [插件市场使用 · 独立 WebUI](docs/tutorials/03-插件市场使用_独立WebUI.md) | 零环境装插件 + 首启向导 |

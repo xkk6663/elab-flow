@@ -7,7 +7,7 @@
  *   本文件是纯数据：零 I/O、零宿主、零框架，只准 import 同目录（boundary 守卫）。
  *
  * 这里是「工具树」的**唯一事实源**：
- *   - `TOOL_CONTRACTS` —— 注册面（12 个工具：6 门面 + 8 细粒度）。
+ *   - `TOOL_CONTRACTS` —— 注册面（数量以本表为准：门面 + 单动作工具 + 细粒度入口）。
  *     适配器只提供 execute，契约（描述/参数/动作枚举）在这里定。
  *   - `TOOL_GROUPS` —— 意图树（group → action），带**同义词**与**前置条件**。
  *     渐进披露三层：常驻话术（AGENT_USAGE）→ 本树（elab_guide）→ .agents/skills。
@@ -16,7 +16,7 @@
  * ★ 同义词与前置条件必须来自**真实约束**（源码里的写门控、串口互斥、能力探测），
  *   不得臆造 —— 见各组 `preconditions` 的注释出处。
  */
-// ── 注册面（12 个工具）───────────────────────────────────────────────
+// ── 注册面 ───────────────────────────────────────────────────────────
 /**
  * 细粒度直调工具（8 个）—— 高频、参数少、意图单一，给 agent 最短路径。
  * 门面工具里也有等价 action（见 TOOL_GROUPS 的 `shortcut` 注记）。
@@ -130,11 +130,17 @@ const SERIAL_WIDGET_TOOL = {
 };
 const DEBUG_INSPECT_TOOL = {
     name: 'elab_debug_inspect',
-    summary: '调试只读视图：栈/变量/寄存器/内存/反汇编',
-    description: '读取调试数据（只读）：session / stack / variables / registers / breakpoints / memory / disasm / evaluate。' +
-        '目标运行时返回 debug-target-running；先 pause。',
+    summary: '调试只读视图：栈/变量/寄存器/内存/反汇编/源码/外设/RTOS/监视表',
+    description: '读取调试数据（只读）：session / stack / variables / registers / breakpoints / memory / disasm / evaluate / ' +
+        'source（源码页签，路径受 plan.source_dir 沙箱约束）/ peripherals（外设树，read=true 才读寄存器现值）/ ' +
+        'rtos（RTOS 任务/队列视图）/ watch（监视表）。' +
+        '目标运行时返回 debug-target-running；先 pause。是 elab_debug 只读视图的**唯一入口**。',
     parameters: {
-        what: { type: 'string', required: true, description: 'session/stack/variables/registers/breakpoints/memory/disasm/evaluate' },
+        what: {
+            type: 'string',
+            required: true,
+            description: 'session/stack/variables/registers/breakpoints/memory/disasm/evaluate/source/peripherals/rtos/watch',
+        },
         frame: { type: 'number', description: '栈帧号（variables/evaluate 用）' },
         scope: { type: 'string', description: 'locals/args/children（variables）' },
         var: { type: 'string', description: '要展开的变量名（scope=children）' },
@@ -142,26 +148,32 @@ const DEBUG_INSPECT_TOOL = {
         group: { type: 'string', description: 'core/fpu/all（registers）' },
         format: { type: 'string', description: 'natural/hex（registers）' },
         addr: { type: 'string', description: 'memory/disasm 起始地址' },
-        count: { type: 'number', description: 'memory 字节数（≤4096）/ disasm 指令数（≤128）' },
+        count: { type: 'number', description: 'memory 字节数（≤4096）/ disasm 指令数（≤128）/ source 行数（≤400）' },
         expr: { type: 'string', description: 'evaluate 表达式（如 dwTickCount）' },
+        file: { type: 'string', description: 'source：相对 plan.source_dir 的文件路径（如 Core/Src/main.c）' },
+        start: { type: 'number', description: 'source：起始行号（默认 1）' },
+        path: { type: 'string', description: 'peripherals：外设路径前缀（如 GPIOA；缺省全树）' },
+        read: { type: 'boolean', description: 'peripherals：true = 读寄存器现值（会多发一轮 MI 命令）' },
     },
     kind: 'read',
     group: 'debug',
 };
-// ── 门面工具（6 个）───────────────────────────────────────────────────
+// ── 门面工具 ─────────────────────────────────────────────────────────
 const RUN_TOOL = {
     name: 'elab_run',
-    summary: '闭环执行门面：编译/烧录/三连/闭环/指定步骤/预览/取消',
-    description: '闭环执行门面：编译 / 烧录 / 三连 / 完整闭环 / 指定步骤 / 预览 / 取消。' +
+    summary: '闭环执行门面：编译/烧录/三连/闭环/指定步骤/预览/取消/历史/清理',
+    description: '闭环执行门面：编译 / 烧录 / 三连 / 完整闭环 / 指定步骤 / 预览 / 取消 / 历史列表 / 清理产物。' +
         'action 决定做什么（build=只编译、triple=编译+烧录+调试校验、loop=体检→编译→烧录→调试校验→串口闭环、' +
-        'step=显式步骤组合、preview=只读预览将执行的命令、cancel=取消 run）。' +
+        'step=显式步骤组合、preview=只读预览将执行的命令、cancel=取消 run、' +
+        'runs=历史 run 列表（摘要，不塞事件流）、prune=清理历史产物）。' +
         '写操作全部落 POST /api/run（与面板按钮同源），返回 run id；进度在 DSH 面板实时可见，日志用 elab_log。' +
+        '★ prune **默认 dry_run=true**（只盘点）；确要删除必须显式 dry_run=false，running 的 run 永不删。' +
         '同一会话单飞：至多 1 个 run 在跑，人在跑就等结束或请用户取消，不要重试刷屏。',
     parameters: {
         action: {
             type: 'string',
             required: true,
-            enum: ['build', 'triple', 'loop', 'step', 'preview', 'cancel'],
+            enum: ['build', 'triple', 'loop', 'step', 'preview', 'cancel', 'runs', 'prune'],
             description: '要执行的动作',
         },
         project: { type: 'string', description: '工程名（elab_status 查；build/triple/loop/step/preview 必填）' },
@@ -170,10 +182,14 @@ const RUN_TOOL = {
         jobs: { type: 'number', description: '并行度 -j（默认由工程决定）' },
         run: { type: 'string', description: 'action=cancel：要取消的 run id；缺省 = 当前活动 run' },
         reason: { type: 'string', description: 'action=cancel：取消原因（记入日志）' },
+        limit: { type: 'number', description: 'action=runs：返回条数（默认 20，上限 200）' },
+        keep: { type: 'number', description: 'action=prune：保留最近 N 条（默认 50）' },
+        days: { type: 'number', description: 'action=prune：早于 N 天的全部列为候选（默认 30，0 = 关闭时间闸）' },
+        dry_run: { type: 'boolean', description: 'action=prune：true（默认）=只盘点；false=真删（不可逆）' },
     },
     kind: 'execute',
     group: 'run',
-    actions: ['build', 'triple', 'loop', 'step', 'preview', 'cancel'],
+    actions: ['build', 'triple', 'loop', 'step', 'preview', 'cancel', 'runs', 'prune'],
 };
 const SERIAL_TOOL = {
     name: 'elab_serial',
@@ -181,13 +197,12 @@ const SERIAL_TOOL = {
     description: '串口门面：监视生命周期、写串口、无状态解码、读共享解码帧、帧级健康度。' +
         'action 决定做什么（monitor=开/关监视与切换共享解码器、write=向串口写数据、decode=无状态解码一帧、' +
         'decoded=增量读会话级共享解码帧、stats=帧率与错误分类）；monitor 的子动作用 op=open/close/decoder/clear/pause/resume。' +
-        '★ 高频读写有细粒度快捷入口：读字节用 elab_serial_read，等匹配行用 elab_serial_wait' +
-        '（等价 action=read / action=wait）。' +
+        '★ 读字节用 elab_serial_read，等匹配行用 elab_serial_wait（独立工具，本门面不再重复这两个 action）。' +
         'write 需 allowAgentWrite；monitor 默认带 lease_s 租约，到期自动释放端口。',
     parameters: {
         action: {
             type: 'string',
-            enum: ['monitor', 'write', 'decode', 'decoded', 'stats', 'read', 'wait'],
+            enum: ['monitor', 'write', 'decode', 'decoded', 'stats'],
             description: '要执行的动作；缺省时按参数推断（带 data → write）。'
                 + 'monitor 的子动作用 op=open/close/decoder/clear/pause/resume',
         },
@@ -197,12 +212,8 @@ const SERIAL_TOOL = {
         lease_s: { type: 'number', description: 'monitor 时监视会话租约秒数（缺省 120；0 = 无租约）' },
         op: { type: 'string', description: 'monitor 的子动作：open / close / decoder / clear / pause / resume' },
         decoder: { type: 'string', description: 'monitor op=decoder：justfloat / firewater / profile（配合 project+profile_id）；空串 = 关闭共享解码' },
-        after: { type: 'number', description: 'read/decoded：上次返回的 next_after（缺省 0 = 从环起点）' },
-        direction: { type: 'string', description: 'read/wait：all / rx / tx（默认 all / rx）' },
-        limit: { type: 'number', description: 'read：最多返回多少批次（默认 500，上限 4096）；decoded：帧数（默认 200，上限 1024）' },
-        pattern: { type: 'string', description: 'wait：要等待的正则表达式（大小写敏感）' },
-        timeout_ms: { type: 'number', description: 'wait：超时毫秒（默认 5000，上限 60000）' },
-        poll_ms: { type: 'number', description: 'wait：轮询间隔毫秒（默认 150）' },
+        after: { type: 'number', description: 'decoded：上次返回的 next_after（缺省 0 = 从环起点）' },
+        limit: { type: 'number', description: 'decoded：帧数（默认 200，上限 1024）' },
         data: { type: 'string', description: 'write：要写入的内容（不含换行符；hex 格式时为十六进制串）' },
         format: { type: 'string', description: 'write：auto / utf8 / ascii / gbk / hex（默认 utf8）' },
         eol: { type: 'string', description: 'write：none / lf / crlf（默认 crlf；hex 自动 none）' },
@@ -217,42 +228,33 @@ const SERIAL_TOOL = {
     },
     kind: 'execute',
     group: 'serial',
-    actions: ['monitor', 'write', 'decode', 'decoded', 'stats', 'read', 'wait'],
+    actions: ['monitor', 'write', 'decode', 'decoded', 'stats'],
 };
 const DEBUG_TOOL = {
     name: 'elab_debug',
-    summary: '调试门面：开会话/驱动执行/读数据/管断点/等停止/关会话',
-    description: '调试门面：开会话、驱动执行、读数据、管断点、等停止、关会话。' +
+    summary: '调试门面：开会话/驱动执行/管断点/等停止/关会话',
+    description: '调试门面：开会话、驱动执行、管断点、等停止、关会话。' +
         'action 决定做什么（open=起 openocd+gdb 停在 main、control=continue/pause/单步/reset/run_to、' +
-        'inspect=只读视图（栈/变量/寄存器/内存/反汇编）、breakpoint=断点增删查、wait=等下一个 stop、' +
-        'close=关闭并恢复运行）；子动作用 op=（control/breakpoint）与 what=（inspect）。' +
-        '★ 高频读数有细粒度快捷入口：看变量/寄存器用 elab_debug_inspect（等价 action=inspect）。' +
+        'breakpoint=断点增删查、wait=等下一个 stop、close=关闭并恢复运行）；子动作用 op=（control/breakpoint）。' +
+        '★ 只读视图**统一走 elab_debug_inspect**（栈/变量/寄存器/内存/反汇编/源码/外设/RTOS/监视表），' +
+        '本门面不再保留 inspect action（一份实现，避免两套枚举漂移）。' +
         '需内核 capabilities.meta.debug 声明可用、探针在位且未被别的会话占用；' +
         'close 默认复位并恢复运行（resume=false 才留在 halt）。',
     parameters: {
         action: {
             type: 'string',
             required: true,
-            enum: ['open', 'control', 'inspect', 'breakpoint', 'wait', 'close'],
+            enum: ['open', 'control', 'breakpoint', 'wait', 'close'],
             description: '要执行的动作',
         },
         project: { type: 'string', description: '工程名（open 必填）' },
         stop_at: { type: 'string', description: 'open：停在 main（默认）/ reset / none' },
         load: { type: 'boolean', description: 'open：是否下载 ELF；默认按工程声明' },
         lease_s: { type: 'number', description: 'open：agent 租约秒数（默认 600，60–1800；到期自动关闭并恢复运行）' },
-        addr: { type: 'string', description: 'control/run_to 的目标地址（如 0x080001a4）；memory/disasm 起始地址' },
+        addr: { type: 'string', description: 'control/run_to 的目标地址（如 0x080001a4）' },
         confirm: { type: 'boolean', description: 'control/reset：true = 确认复位目标' },
         wait_s: { type: 'number', description: 'control：单步等待秒数（默认 8，上限 20）' },
         op: { type: 'string', description: '子动作：control=continue/pause/step_over/step_in/step_out/stepi/reset/restart/run_to；breakpoint=list/add/update/toggle/remove' },
-        what: { type: 'string', description: 'inspect：session/stack/variables/registers/breakpoints/memory/disasm/evaluate' },
-        frame: { type: 'number', description: 'inspect：栈帧号（variables/evaluate 用）' },
-        scope: { type: 'string', description: 'inspect：locals/args/children（variables）' },
-        var: { type: 'string', description: 'inspect：要展开的变量名（scope=children）' },
-        thread: { type: 'number', description: 'inspect：线程 id（stack）' },
-        group: { type: 'string', description: 'inspect：core/fpu/all（registers）' },
-        format: { type: 'string', description: 'inspect：natural/hex（registers）' },
-        count: { type: 'number', description: 'inspect：memory 字节数（≤4096）/ disasm 指令数（≤128）' },
-        expr: { type: 'string', description: 'inspect：evaluate 表达式（如 dwTickCount）' },
         id: { type: 'string', description: 'breakpoint：断点 id（update/toggle/remove）' },
         kind: { type: 'string', description: 'breakpoint：func（默认）/ addr' },
         location: { type: 'string', description: 'breakpoint：函数名或地址' },
@@ -265,7 +267,7 @@ const DEBUG_TOOL = {
     },
     kind: 'execute',
     group: 'debug',
-    actions: ['open', 'control', 'inspect', 'breakpoint', 'wait', 'close'],
+    actions: ['open', 'control', 'breakpoint', 'wait', 'close'],
 };
 const FRAME_TOOL = {
     name: 'elab_frame',
@@ -337,31 +339,44 @@ const FRAME_LEARN_TOOL = {
 };
 const PKG_TOOL = {
     name: 'elab_pkg',
-    summary: '芯片适配包管理与工程接入（status…verify/adapt）',
-    description: '芯片适配包与工程接入（一切芯片差异皆包）：status 查看已装/启用、search 搜索社区市场、' +
+    summary: '芯片适配包管理（status…verify）',
+    description: '芯片适配包管理（一切芯片差异皆包）：status 查看已装/启用、search 搜索社区市场、' +
         'install 安装（按包名，source/sha256 由内核解析；official=true 装本机官方源内置包）、' +
-        'activate 启用（一次只启用一套，其余保留在本地）、remove/update/verify 卸载/更新/校验；' +
-        'adapt 把一个工程目录接入 elab（write=false 只读探测，write=true 落盘，需 allowAgentWrite）。' +
+        'activate 启用（一次只启用一套，其余保留在本地）、remove/update/verify 卸载/更新/校验。' +
+        '★ 工程接入（adapt）是独立工具 elab_adapt（写盘需 allowAgentWrite），不在本门面。' +
         '★ install 不受 allowAgentWrite 限制（只写 packs/installed/，不碰硬件与业务工程）；' +
         '内核同一时刻只允许一个包操作，有闭环在跑会 409。',
     parameters: {
         action: {
             type: 'string',
             required: true,
-            enum: ['status', 'search', 'install', 'activate', 'remove', 'update', 'verify', 'adapt'],
+            enum: ['status', 'search', 'install', 'activate', 'remove', 'update', 'verify'],
             description: '要执行的动作',
         },
-        name: { type: 'string', description: '包名（如 st/stm32、artery/at32；install/activate/remove 必填）；action=adapt 时是适配名' },
+        name: { type: 'string', description: '包名（如 st/stm32、artery/at32；install/activate/remove/update/verify 用）' },
         query: { type: 'string', description: 'search 关键词（名称 / 厂商 / 平台，如 stm32、at32）' },
         official: { type: 'boolean', description: 'install 时 true = 装本机官方源（离线，如 st/stm32）' },
         force: { type: 'boolean', description: 'install/update 时强制重装同版本' },
         wait_s: { type: 'number', description: 'install/remove/update 等待秒数（默认 180；超时则返回后台 job 状态）' },
-        path: { type: 'string', description: 'adapt：工程目录绝对路径' },
-        write: { type: 'boolean', description: 'adapt：true = 写入适配文件（需 allowAgentWrite）；缺省 false = 只读探测' },
     },
     kind: 'edit',
     group: 'pkg',
-    actions: ['status', 'search', 'install', 'activate', 'remove', 'update', 'verify', 'adapt'],
+    actions: ['status', 'search', 'install', 'activate', 'remove', 'update', 'verify'],
+};
+/** 工程接入（独立工具）：write=false 只读探测，write=true 落盘（需 allowAgentWrite）。 */
+const ADAPT_TOOL = {
+    name: 'elab_adapt',
+    summary: '把工程目录接入 elab（只读探测 / 落盘适配）',
+    description: '把一个工程目录接入 elab：write=false（默认）只读探测并返回适配报告，' +
+        'write=true 把适配文件落到工程里（需要 allowAgentWrite）。' +
+        '新工程第一次进 elab、或换了构建体系/芯片后重新绑定时用。',
+    parameters: {
+        path: { type: 'string', required: true, description: '工程目录绝对路径' },
+        write: { type: 'boolean', description: 'true = 写入适配文件（需 allowAgentWrite）；缺省 false = 只读探测' },
+        name: { type: 'string', description: '适配名（缺省用目录名）' },
+    },
+    kind: 'edit',
+    group: 'pkg',
 };
 const MODBUS_TOOL = {
     name: 'elab_modbus',
@@ -423,6 +438,7 @@ export const TOOL_CONTRACTS = {
     elab_frame: FRAME_TOOL,
     elab_frame_learn: FRAME_LEARN_TOOL,
     elab_pkg: PKG_TOOL,
+    elab_adapt: ADAPT_TOOL,
     elab_modbus: MODBUS_TOOL,
 };
 // ── 意图树（渐进披露的第二层）────────────────────────────────────────
@@ -508,6 +524,22 @@ export const TOOL_GROUPS = [
                 example: 'elab_run action="cancel"',
             },
             {
+                tool: 'elab_run',
+                action: 'runs',
+                use: '历史 run 列表（摘要：项目/状态/起始时间/步骤），含当前 active',
+                synonyms: ['历史', '跑过哪些', 'runs', '最近运行', '哪次失败了'],
+                preconditions: ['无（只读）'],
+                example: 'elab_run action="runs" limit=20',
+            },
+            {
+                tool: 'elab_run',
+                action: 'prune',
+                use: '清理历史 run 产物（默认只盘点，dry_run=false 才真删）',
+                synonyms: ['清理', 'prune', '删旧日志', '腾空间', 'runs 太多'],
+                preconditions: ['默认 dry_run=true', 'running 的 run 永不删', 'dry_run=false 不可逆'],
+                example: 'elab_run action="prune" keep=50 days=30',
+            },
+            {
                 tool: 'elab_log',
                 use: '读 run 日志尾部 N 行，可按步骤过滤',
                 synonyms: ['日志', 'log', '输出', '报错信息', '失败原因'],
@@ -536,33 +568,17 @@ export const TOOL_GROUPS = [
             },
             {
                 tool: 'elab_serial_read',
-                use: '按游标读串口批次（rx/tx/all）—— 高频快捷入口（等价 elab_serial action=read）',
+                use: '按游标读串口批次（rx/tx/all）',
                 synonyms: ['读串口', '串口输出', 'read', '字节流', '读到哪'],
                 preconditions: ['已有监视会话'],
                 example: 'elab_serial_read after=0 direction="rx"',
             },
             {
-                tool: 'elab_serial',
-                action: 'read',
-                use: '按游标读串口批次（同 elab_serial_read；门面侧等价入口）',
-                synonyms: ['读串口', '字节流'],
-                preconditions: ['已有监视会话'],
-                example: 'elab_serial action="read" after=0 direction="rx"',
-            },
-            {
                 tool: 'elab_serial_wait',
-                use: '等匹配正则的串口行（判心跳/等日志）—— 高频快捷入口（等价 elab_serial action=wait）',
+                use: '等匹配正则的串口行（判心跳/等日志）',
                 synonyms: ['等一行', '等待', '心跳', 'heartbeat', '等日志', '等到'],
                 preconditions: ['已有监视会话'],
                 example: 'elab_serial_wait pattern="\\[alive\\]" timeout_ms=5000',
-            },
-            {
-                tool: 'elab_serial',
-                action: 'wait',
-                use: '等匹配正则的串口行（同 elab_serial_wait；门面侧等价入口）',
-                synonyms: ['等一行', '心跳'],
-                preconditions: ['已有监视会话'],
-                example: 'elab_serial action="wait" pattern="\\[alive\\]"',
             },
             {
                 tool: 'elab_serial',
@@ -640,18 +656,10 @@ export const TOOL_GROUPS = [
             },
             {
                 tool: 'elab_debug_inspect',
-                use: '只读视图：栈/变量/寄存器/内存/反汇编 —— 高频快捷入口（等价 elab_debug action=inspect）',
-                synonyms: ['变量', '寄存器', '内存', '反汇编', '栈', '查看', 'inspect', 'disasm'],
+                use: '只读视图：栈/变量/寄存器/内存/反汇编/源码/外设/RTOS/监视表（调试读数的唯一入口）',
+                synonyms: ['变量', '寄存器', '内存', '反汇编', '栈', '查看', 'inspect', 'disasm', '源码', '外设', 'RTOS'],
                 preconditions: ['已有调试会话', '目标运行时先 pause'],
                 example: 'elab_debug_inspect what="variables" frame=0 scope="locals"',
-            },
-            {
-                tool: 'elab_debug',
-                action: 'inspect',
-                use: '只读视图（what=session/stack/variables/registers/breakpoints/memory/disasm/evaluate）',
-                synonyms: ['变量', '寄存器', '内存', '反汇编', '栈'],
-                preconditions: ['已有调试会话', '目标运行时先 pause'],
-                example: 'elab_debug action="inspect" what="registers" group="core"',
             },
             {
                 tool: 'elab_debug',
@@ -854,12 +862,11 @@ export const TOOL_GROUPS = [
                 example: 'elab_pkg action="verify" name="st/stm32"',
             },
             {
-                tool: 'elab_pkg',
-                action: 'adapt',
+                tool: 'elab_adapt',
                 use: '接入工程目录（write=false 只读探测，write=true 落盘）',
                 synonyms: ['接入工程', '适配', 'adapt', '新工程', '绑定工程'],
                 preconditions: ['write=true 需 allowAgentWrite'],
-                example: 'elab_pkg action="adapt" path="C:/work/demo"',
+                example: 'elab_adapt path="C:/work/demo"',
             },
         ],
     },
@@ -956,8 +963,33 @@ export const TOOL_GROUPS = [
         ],
     },
 ];
-/** 旧工具名 → 新入口。旧名已下线但仍可映射时保留（兼容层据此生成别名工具）。 */
-export const LEGACY_TOOLS = {
+// ── 调用类别覆写（只读 action 不能标成 execute/edit）──────────────────
+/**
+ * 门面里**纯只读**的 action。
+ *
+ * 为什么需要这张表：门面的契约 kind 是整工具一个值（如 elab_frame=edit），
+ * 但同一个门面里 list/get/preview 不写盘 —— 面板若照契约标成 edit，
+ * 用户会看到「编辑」标却什么都没改。这里按 action 覆写成 read，
+ * 只影响展示，不影响执行与门控（写门控仍在内核/适配器里）。
+ */
+const READ_ONLY_ACTIONS = {
+    elab_run: ['preview', 'runs'],
+    elab_serial: ['decoded', 'stats'],
+    elab_debug: ['wait'],
+    elab_frame: ['list', 'get', 'preview', 'templates'],
+    elab_frame_learn: ['learn', 'verify', 'auto'],
+    elab_pkg: ['status', 'search', 'verify'],
+    elab_modbus: ['meta', 'status', 'read', 'transactions'],
+};
+/** 一次调用的实际类别（门面按 action 覆写；细粒度工具等于契约 kind）。 */
+export function callKind(contract, args) {
+    const action = args?.action;
+    if (typeof action === 'string' && (READ_ONLY_ACTIONS[contract.name] ?? []).includes(action)) {
+        return 'read';
+    }
+    return contract.kind;
+}
+/** 旧工具名 → 新入口。旧名已下线但仍可映射时保留（兼容层据此生成别名工具）。 */ export const LEGACY_TOOLS = {
     elab_build: [{ tool: 'elab_run', action: 'build' }],
     elab_triple: [{ tool: 'elab_run', action: 'triple' }],
     elab_loop: [{ tool: 'elab_run', action: 'loop' }],
@@ -981,5 +1013,4 @@ export const LEGACY_TOOLS = {
         },
         { tool: 'elab_frame_learn', actions: ['learn', 'verify', 'auto', 'codegen'] },
     ],
-    elab_adapt: [{ tool: 'elab_pkg', action: 'adapt' }],
 };

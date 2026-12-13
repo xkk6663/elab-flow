@@ -8,12 +8,16 @@
 为什么从 ``cockpit/server.py`` 挪出来（2026-11-06）：
   - 驾驶舱只是 HTTP 载体，词汇不该挂在载体上（载体可换，词汇不变）；
   - CLI（``elab``）与内核编排（``services/elab``）也能引用同一份，
-    不再出现「面板叫 doctor、命令行叫 check」的漂移；
-  - ``run_mod.ALL_STEPS`` 是**执行**侧的事实源，本模块是**展示**侧的，
-    两者同处业务层，可互相校验（见 ``tests/test_flow_manifest.py``）。
+    不再出现「面板叫 doctor、命令行叫 check」的漂移。
 
-兄弟清单：串口词汇表 ``SERIAL_META`` 仍留在 ``cockpit/server.py``——
-它依赖串口/帧协议模块的运行时常量，与流程清单不同源，暂不合并。
+★ 2026-12-12（架构审查 P1-a）：执行侧的步骤清单 ``ALL_STEPS`` 也搬进来了。
+  原先它住在 ``run.py``，于是 provider（声明式数据解析）为了拿到"步骤全集"
+  反向 import 编排层，成环；而 ``STEP_META`` 与 ``ALL_STEPS`` 本是同一份词汇的
+  两种视图，分居两文件只能靠测试"比对两份"防漂移。现在：**一份，两视图**，
+  ``run.ALL_STEPS`` 只是别名。
+
+兄弟清单：串口词汇表 ``SERIAL_META`` 也已搬到 ``services/elab/serialmeta.py``
+（同一天，P2-c-1）—— 同样是"词汇不该挂在 HTTP 载体上"。
 """
 
 from __future__ import annotations
@@ -28,6 +32,22 @@ STEP_META: dict[str, dict[str, str]] = {
     "debug_verify": {"label": "调试校验", "channel": "debug"},
     "monitor":      {"label": "串口闭环", "channel": "serial"},
 }
+
+#: 可执行的步骤（**顺序即 CLI 帮助里的顺序**）。
+#:
+#: ★ 2026-12-12 从 ``run.ALL_STEPS`` 挪到这里（架构审查 P1-a）：它和 ``STEP_META``
+#:   是同一份词汇的两种视图，分居两文件就要靠测试"比对两份"来防漂移；
+#:   合到一处后，"新增步骤"只可能改一个地方。``run.ALL_STEPS`` 保留为别名。
+#: 前 5 个与 ``ci/matrix.yaml`` 的 ``steps`` 取值同源（K9：不复制流程），
+#: ``monitor`` 是驾驶舱扩展（矩阵里没有，因为它是 §16 判据引擎的入口）。
+ALL_STEPS: tuple[str, ...] = (
+    "doctor", "doctor_deep", "build", "flash", "debug_verify", "monitor",
+)
+
+#: 项目声明的工具步骤前缀（``tool:<name>``，名字定义在 ``projects/*.yaml`` 的 ``tools:``）。
+#: ★ 通用机制而非业务：框架只知道"跑项目声明的命令、逐行进事件流"，命令本身与
+#:   业务语义全部留在项目 YAML 里 —— 纯度原则不受影响。
+TOOL_PREFIX = "tool:"
 
 #: 三档闭环定义：plan id → 标题 + 步骤序列 + 是否需要硬件在位。
 #: steps 里的 step id 必须出现在 STEP_META 里（见 ``tests/test_flow_manifest.py``）。

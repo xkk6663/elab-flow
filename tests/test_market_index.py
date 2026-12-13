@@ -97,7 +97,7 @@ class TestInspect(MarketTestBase):
         entry, problems = market.inspect_pack_dir(pack, url="u", ref=SHA)
         self.assertEqual(problems, [])
         self.assertEqual(entry["name"], "acme/demo")
-        self.assertEqual(entry["sha256"], market.pkg.tree_hash(pack))
+        self.assertEqual(entry["sha256"], market.packio.tree_hash(pack))
         self.assertEqual(entry["chips"], ["acme/demo1"])
         self.assertEqual(entry["source"], {"type": "git", "url": "u", "ref": SHA})
 

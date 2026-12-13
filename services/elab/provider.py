@@ -156,8 +156,10 @@ def read_manifest(path) -> dict:
 
 
 def _kernel_steps() -> tuple[str, ...]:
-    from . import run as run_mod                    # 延迟导入，避免循环依赖
-    return tuple(run_mod.ALL_STEPS)
+    # ★ 步骤词汇的唯一事实源是 ``elab.flow``（架构审查 P1-a）。原先这里读
+    #   ``run.ALL_STEPS``，把"数据解析层"绑到了"执行编排层"，provider↔run 成环。
+    from . import flow as flow_mod
+    return tuple(flow_mod.ALL_STEPS)
 
 
 def _check_cmd(step: str, spec) -> list[str]:
@@ -448,7 +450,8 @@ class DataProvider:
                                source="provider", path=path)
 
     def resolve(self, cfg: Config, proj: dict) -> ResolvedToolchain:
-        from . import run as run_mod                # 延迟导入（循环依赖）
+        # 模板替换与 runs 目录都在 ``elab.subst``（纯文本/路径层）—— provider 不再认识 run。
+        from . import subst as subst_mod
         defaults = self.man.get("defaults") or {}
         steps = {s: _merge_step(s, defaults, spec or {}, self.ref.name)
                  for s, spec in (self.man.get("steps") or {}).items()}
@@ -460,11 +463,11 @@ class DataProvider:
                 "root": to_fwd(proj.get("root", "")),
                 "work_dir": to_fwd(build.get("work_dir", "")),
                 "name": proj.get("name", ""),
-                "runs_dir": str(run_mod.runs_dir_for(cfg)),
+                "runs_dir": str(subst_mod.runs_dir_for(cfg)),
                 "serial_port": "",
             }
             artifacts = {
-                k: run_mod._sub_text(str(v), subs, {}, self.ref.name, cfg)
+                k: subst_mod.sub_text(str(v), subs, {}, self.ref.name, cfg)
                 for k, v in artifacts.items()
             }
         return ResolvedToolchain(provider=self.ref, steps=steps,
@@ -527,8 +530,8 @@ class ProviderRegistry:
 def inline_decl(cfg: Config, project: str, proj: dict, step: str,
                 spec: str) -> StepDecl:
     """项目内联 ``steps.<step>: tool:<name>`` → ``StepDecl``（与 provider 同构）。"""
-    from . import run as run_mod
-    name = spec[len(run_mod.TOOL_PREFIX):].strip()
+    from . import flow as flow_mod
+    name = spec[len(flow_mod.TOOL_PREFIX):].strip()
     tools = proj.get("tools") or {}
     t = tools.get(name)
     if not isinstance(t, dict):
@@ -554,7 +557,7 @@ def resolve(cfg: Config, project: str,
 
     优先级（高 → 低）：项目 ``steps.tool:`` → provider ``steps`` → 无 provider 时原生链。
     """
-    from . import run as run_mod
+    from . import flow as flow_mod
     proj = cfg.resolved_project(project)
     ref = str(proj.get("provider") or "").strip()
     reg = registry or ProviderRegistry(cfg)
@@ -567,9 +570,9 @@ def resolve(cfg: Config, project: str,
     declared = proj.get("steps") or {}
     steps: dict[str, StepDecl] = {}
     unavailable: list[dict] = []
-    for step in run_mod.ALL_STEPS:
+    for step in flow_mod.ALL_STEPS:
         spec = declared.get(step)
-        if isinstance(spec, str) and spec.startswith(run_mod.TOOL_PREFIX):
+        if isinstance(spec, str) and spec.startswith(flow_mod.TOOL_PREFIX):
             steps[step] = inline_decl(cfg, project, proj, step, spec)
         elif spec is not None:
             raise ProviderError(
@@ -599,9 +602,9 @@ def resolve(cfg: Config, project: str,
 
 # ── 可用性（host / probe / serial）───────────────────────────────
 def _host_fact(cfg: Config, key: str) -> str:
-    from . import run as run_mod
+    from . import subst as subst_mod
     try:
-        return str(run_mod._host_value(cfg, key))
+        return str(subst_mod.host_value(cfg, key))
     except ElabError:
         return ""
 

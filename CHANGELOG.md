@@ -7,6 +7,111 @@
 
 ## [Unreleased]
 
+（暂无）
+
+---
+
+## [V4.2.0] — 2026-12-13（agent 接入面：MCP 10 工具 · 只读补口 · 分层四刀 · 单测进 CI）
+
+主仓大版本：`cockpit.server.COCKPIT_VERSION`、`services.elab.__version__` 与
+`elab_mcp.server.SERVER_VERSION` 同步升到 **4.2.0**，tag `v4.2.0`；随仓插件升 **1.1.0**，
+`DEFAULT_KERNEL_VERSION` 随之指向已发布的 `4.2.0`。
+
+### 新增
+
+- **elab-MCP**（`services/elab_mcp/`，stdlib stdio JSON-RPC 薄客户端）：10 个意图级工具
+  （`elab_status` / `elab_projects` / `elab_plan` / `elab_run` / `elab_run_status` / `elab_log` /
+  `elab_cancel` / `elab_serial_session` / `elab_serial_read` / `elab_serial_wait`），只走 loopback HTTP ICD；本机可自启驾驶舱并在退出时只关自己拉起的进程。
+  `elab_plan` 透出内核 `plan_digest`，`elab_run` 回同一份预览的 `plan_digest`（相等 = 参数没变）；
+  `elab_log` 读事件流尾部纯文本（可按 step 过滤）。入口 `elab-mcp.cmd` / `python -m elab_mcp.server`，说明 `docs/agent/MCP.md`。
+- MCP `elab_serial_session`（只读监视生命周期）：`open`/`close`/`pause`/`resume`/`clear`/`status`。
+  `open` 以 `actor=agent` + `allow_agent_write=false` 登记（**MCP 面永远拿不到写串口权限**），
+  参数支持 `project`/`port`/`baud`/`lease_s`/`decoder`；**默认 300s 租约**（读/wait 续租，到期自动让出口，
+  显式 `0` 才是不限）—— "agent 忘关把串口占死"是这个面最常见的事故。
+  此前面只有读字节的工具，会话必须由人先开，无人值守场景断链；`elab_serial_wait` 的提示曾指向不存在的
+  `elab_serial action=monitor`，即此缺口。
+- MCP 分层门禁加两条：`server.py` **只许 stdlib**（白名单卡死，防顺手 `import requests`）、
+  不许 `import cockpit`（同机也走 HTTP，不许短路）。`elab_mcp/__init__.py` 去掉再导出，
+  消掉 `-m` 的 `RuntimeWarning` 噪声。
+- MCP 命名与参数契约收敛：
+  - `elab_serial` → **`elab_serial_session`**（与 DSH 门面 `elab_serial` 区分，避免同名不同枚举）；
+  - 新增 `_int_arg()`：整数参数传字符串 `"4"` 也能生效（原先被 `isinstance(int)` 静默丢掉，
+    导致 `plan_digest` 与实际并行度不符），非数字则报 `参数 jobs 必须是整数："四"`；
+  - `elab_run_status` 增 `history`（默认 10、上限 50）与 `project` 过滤，回 `history_total`。
+- CI：新增 `unit-tests` job（`windows-latest`），把 `python -m unittest discover -s tests` 纳入云端门禁。
+  此前只有 `host-gate`（doctor_deep + build）与 `plugin`/`web-dist-guard`，**上千条单测在 CI 里一条都不跑**。
+  刻意选 Windows 而非 ubuntu：Linux 实跑有 4 条平台断言（`D:/` 盘符、`tree_hash` 路径、provider 安装段文本）会红，
+  改测试去迁就等于把 Windows 语义测丢；job 内开 `PYTHONUTF8=1`，否则 runner 的 cp1252 会因中文输出假红。
+- 跨宿主机令牌鉴权（C 批 C）：`ELAB_COCKPIT_TOKEN` / `--token`；`/api/*` 需 `Authorization: Bearer`，
+  静态资源不拦；非 loopback 监听且无令牌时启动前直接拒（`return 2`）。`hmac.compare_digest` 定长比较。
+- 工具面只读补口（A 批）：`elab_status` 带**硬件台账**（busy/activities/reasons/external，缺端点降级 + warning）；
+  `elab_debug_inspect` 增 `source` / `peripherals` / `rtos` / `watch`；`elab_run` 增 `runs` / `prune`
+  （`prune` **默认 dry_run=true**，running 永不删）。
+- 参数快照 `plan_digest`（S1，**只算不拦**）：内核 `services/elab/plandigest.py`，随 `/api/plan` 与
+  `elab run --dry-run` 输出，两套壳的预览面板显示"确认 = 这一份参数"。`diff()` 已留给 S2 的 `stale_fields`。
+- 内核：硬件租约台账 `hardware_lease`、外部占用探测 `devown`、驱动三态 `drivers` 与 `elab driver` 子命令；
+  串口身份五元组（vid/pid/序号）与 `doctor` 的 `devown` / `drivers` / `serial_identity` 三项。
+
+### 变更
+
+- 工具面收敛（D 批，16 个注册工具 = 7 门面 + 1 单动作 + 8 细粒度）：
+  - 删 `elab_serial` 的 `read` / `wait`（与 `elab_serial_read` / `elab_serial_wait` 重复，只留一份实现）；
+  - 删 `elab_debug` 的 `inspect`（只读视图统一走 `elab_debug_inspect`）；
+  - `elab_pkg action=adapt` 拆成独立工具 **`elab_adapt`**（旧名同形参数直接可用）；
+  - `presentCall` 按 action 覆写 `kind`（`frame/pkg` 的 list/get/preview/verify 等只读动作不再标成 edit）；
+  - 工具计数不再写死在注释/README，以 `TOOL_CONTRACTS` 为准（门禁断言契约数 == 注册数）。
+
+- 分层收敛（架构审查 P2-a，`config ↔ pkg ↔ market ↔ skillgen` 族）：
+  - 新增 `elab.packio`：清单读取 / 结构校验 / 安全审计 / `tree_hash` / 来源物化整段从 `pkg` 抽出
+    （`pkg.py` **1127 → 780 行**），`pkg` 保留同名兼容导出（`pkg.read_manifest` / `pkg.tree_hash` / `pkg.PackError` …）；
+  - `elab.market` 改为只依赖 `packio`（不再 `import pkg`）：市场层不认识安装器，`pkg ↔ market` 环消除；
+  - 新增 `elab.paths`（`to_fwd` / `to_os_path`），`ElabError` 下沉 `elab.errors`：数据层不再为一个
+    字符串格式化或一个异常去依赖整棵配置树；`config.to_fwd` / `config.ElabError` 保留兼容导出；
+  - `pkg → skillgen` 由顶层 import 改为用时再取（安装后重生成 skill 才需要）；
+  - `config` 对 `pkg` 收敛为**唯一受控倒置** `config._pkg()`（函数内导入 + 注释 + 门禁钉住"只此一处"）。
+  - 结果：简单环 **4 → 2**（都经过 `config→pkg`），全部顶层构成的硬环 0 条；闭合环的延迟边 2 条逐条登记。
+- 分层收敛（架构审查 P1-a / P2-b / P2-c-1 / P1-b）：
+  - 新增 `elab.subst`（模板替换 + runs 目录）：`provider` 不再反向 import `run`；`provider ↔ run` 环消除；
+  - `ALL_STEPS` / `TOOL_PREFIX` 归 `elab.flow`（与 `STEP_META` 同一份词汇），`run.*` 保留别名；
+  - `DebugError` 下沉 `elab.errors`：`debugstore` 不再 import `debugsession`（环消除）；
+  - `SERIAL_META` 搬到 `elab.serialmeta`（与 `flow.py` 对称），`cockpit/server.py` 只引用；
+  - 新增 `elab.toolbinding`：调试/烧录工具的"用哪套"改由芯片包 `debug.tools` 声明，
+    `flash` / `plan` / `doctor` 不再判 `backend == "esp-idf"`（历史映射只留在该模块一处，`doctor` 会提示显式声明）。
+- 新增内核分层守卫 `tests/test_kernel_layers.py`（词汇叶子 / 数据层不依赖编排层 / 内核不 import cockpit）；
+  P2-a 追加 8 条：`packio` 清单叶子、`market` 不认识安装器且只依赖词汇层、`paths` 纯函数叶子、
+  `pkg` 兼容导出同源、`config` 单一倒置点、顶层 import 图无环、延迟环边必须登记且登记不许腐化。
+- 串口"断开态"判定上移共享层 `@elab/cockpit-ui-core/src/serial-link.ts`：两套壳不再各写一份原因码与文案。
+
+### 修复
+
+- 插件 `SerialPane` 串口转发改走 `api.serialXfer` 端口，删除对 `kernel-http/icd-client.ts` 的跨层 import（`§4.4-3` 转绿）。
+- 插件门禁测试"默认内核版本…"语义纠正：断言**不得超前于仓库内核**，落后时 CHANGELOG 须写明"待发布"
+  （原断言"必须相等"每发一版必红，而最省事的修法恰好会让 auto-provision 拉不存在的归档）。
+
+### 两侧进度对齐（2026-12-13 核对）
+
+| 事实 | 结论 |
+|---|---|
+| 仓库内核 `COCKPIT_VERSION = 4.1.0`，`v4.1.0` tag **只在本地**：`archive/refs/tags/v4.1.0.zip` 实测 404，`v4.0.0` / `v3.1.0` 均 200 | 自动准备**不能**指向 4.1.0（会下空归档），`DEFAULT_KERNEL_VERSION` 当时保持 `4.0.0`；**发 4.2.0 时已随 tag 一起推送并同步为 `4.2.0`**，`v4.1.0` 作为未发布版本跳过 |
+| 工作区内核已到 `[Unreleased]`（`/api/hardware`、`/api/runs/prune`、`plan_digest`、调试 `source/peripherals/rtos/watch`、令牌） | 插件对这些端点的调用**全部走降级**（`null` + `warnings`），缺端点不报错；但功能要等内核发布 4.2.0 才完整 |
+| 插件发布版 1.0.0 是 15 个工具；工作区已是 16 个（`elab_adapt` 升级为一等） | 插件 `package.json` 升 **1.1.0（未发布）**，避免把 1.0.0 的语义改写后仍发同一版本号 |
+
+---
+
+## [DSH 插件 1.1.0] — 2026-12-13
+
+插件 `package.json` = `1.1.0`；内核要求 ≥ `2.1.0`，默认自动准备指向 `4.2.0`（与本版内核 Release 同批发布）。
+
+- **工具面 16 个**：7 门面（`elab_run` / `elab_serial` / `elab_debug` / `elab_frame` / `elab_frame_learn` / `elab_pkg` / `elab_modbus`）
+  + 1 单动作（`elab_adapt`，从 `elab_pkg action=adapt` 拆出）+ 8 细粒度（`elab_status` / `elab_guide` / `elab_log` /
+  `elab_serial_read` / `elab_serial_wait` / `elab_serial_capture` / `elab_serial_widget` / `elab_debug_inspect`）。
+- `elab_pkg` 不再接受 `adapt`；旧名调用落到 `toolMode=both` 的别名层（形态不变）。
+- `presentCall` 按 action 覆写 `kind`：只读动作（`list` / `get` / `preview` / `templates` / `verify` / `runs` / `decoded` / `stats` …）标 `read`。
+- `elab_status` 带硬件台账（busy/activities/reasons/external）；`elab_debug_inspect` 增 `source` / `peripherals` / `rtos` / `watch`；
+  `elab_run` 增 `runs` / `prune`（**`dry_run` 默认 true**，running 永不删）。`prune` 只回
+  `removed`（条数）/ `removed_ids`（前 5 个）/ `freed_bytes`，不再把内核的逐文件绝对路径整包塞进上下文。
+- 门禁：`test/tools-facade.test.mjs` 断言契约数 == 注册数 == 16；工具计数取 `Object.keys(TOOL_CONTRACTS).length`，不再写死。
+
 ---
 
 ## [V4.1.0] — 2026-11-26（固件侧 RTT · YMODEM OTA 加固 · 驾驶舱直传/时钟对齐/字段位图 · 图文教程）

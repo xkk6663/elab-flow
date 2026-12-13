@@ -178,6 +178,34 @@ jobs:
             ci-host.err
           if-no-files-found: warn
 
+  # ── 单测门禁：纯 Python，无探针 / 无工具链依赖 ───────────────────
+  # 为什么单列一个 job：host-gate 走的是 `elab ci`（doctor_deep + build），
+  # **一条单测都不跑**。于是 tests/ 里上千条门禁（分层解耦、MCP 协议与工具
+  # 契约、令牌鉴权、帧协议、参数快照……）在云端完全没有守卫。test_*.py 全是
+  # 纯逻辑（真调 cmake 的 it_cockpit_server.py 不在 discover 范围内），
+  # 30 秒级，放在这里代价极低。
+  # ★ 刻意跑 windows-latest 而不是 ubuntu：内核主战场是 Windows（作业对象、
+  #   DCB 位域、改名进程、`D:/` 盘符解析、provider 的 windows 安装段），
+  #   在 Linux 上实测有 4 条用例因平台断言而红（path/hash/provider 文本），
+  #   而它们并不是"代码坏了"—— 把测试改成两边都绿等于把 Windows 语义测丢。
+  unit-tests:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # Windows runner 的控制台默认是 cp1252：用例/内核会 print 中文，
+      # 不开 UTF-8 会以 UnicodeEncodeError 假红（本地终端是 936 所以看不出来）。
+      - name: 内核 + MCP 单测（含分层/契约门禁）
+        env:
+          PYTHONPATH: services
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: utf-8
+        run: python -m unittest discover -s tests -q
+
   # ── 上板门禁：需要真实探针，必须 self-hosted ─────────────────────
   # 默认不跑：云端 runner 没有探针。
   # 仅当【手动触发 workflow_dispatch】且仓库变量 ENABLE_ONHW=true 时运行 ——

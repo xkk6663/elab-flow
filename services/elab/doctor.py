@@ -22,6 +22,7 @@ from pathlib import Path
 from ._winproc import proc_kwargs
 from .config import Config, ElabError, Host, to_fwd
 from . import ota_layout as ota_layout
+from . import toolbinding
 from .plan import Plan, plan_for
 
 OK, WARN, ERROR, INFO = "ok", "warn", "error", "info"
@@ -210,10 +211,9 @@ def check_chip(rep: Report, cfg: Config, host: Host, chip: dict):
 
     # target cfg 属于【芯片】；interface cfg 属于【探针】（见 check_host）
     tgt = dbg.get("openocd_target")
-    # ESP-IDF 芯片用 IDF 自带 OpenOCD 的脚本目录（与 ARM 那份不通）
-    backend = str(dbg.get("backend") or "")
-    scripts = (host.openocd_esp32_scripts if backend in ("esp-idf", "idf")
-               else host.openocd_scripts)
+    # ★ 脚本目录跟着包声明的工具绑定走（`debug.tools.openocd`），不再判 backend
+    #   —— 见 elab/toolbinding.py（架构审查 P1-b）。
+    scripts = toolbinding.openocd(host, chip)["scripts"]
     if scripts and Path(scripts).is_dir():
         if not tgt:
             rep.warn(f"chip.{cid}.target", "未声明（flash/debug 不可用）")
@@ -221,6 +221,12 @@ def check_chip(rep: Report, cfg: Config, host: Host, chip: dict):
             rep.ok(f"chip.{cid}.target", tgt)
         else:
             rep.warn(f"chip.{cid}.target", f"openocd cfg 不存在：{tgt}")
+    # ★ 兼容可见性：包没声明 `debug.tools`、却用上了非默认工具键时明确说出来 ——
+    #   否则"为什么这块芯片用了另一套 openocd"只存在于内核代码里（P1-b）。
+    bind = toolbinding.binding(chip)
+    if not bind["declared"] and bind["openocd"] != toolbinding.DEFAULT_OPENOCD:
+        rep.info(f"chip.{cid}.tools",
+                 f"未声明 debug.tools → 兼容映射 {bind['openocd']}（建议在包里显式声明）")
     svd = dbg.get("svd")
     if not svd:
         rep.info(f"chip.{cid}.svd", "未声明（影响 IDE 寄存器视图，不影响编译）")
@@ -688,11 +694,97 @@ def check_pack_generation(cfg: Config, rep: Report) -> None:
                    f"{len(gen)} 个生成型芯片 YAML 与生成器 v{info['current']} 一致")
 
 
+# ── 硬件占用与驱动绑定（P0-1/P0-2/P0-3）───────────────────────────
+def check_external_holders(cfg: Config, rep: Report, host: Host) -> None:
+    """有没有**别的程序**（Keil / CubeProgrammer / 串口助手）正占着探针或串口？
+
+    ★ 这条只报 `warn`，不 `fail`：开着 Keil 不代表现在就要烧录。
+      真正要拦的时候在 `flash` / `debug open` / `monitor` 前置（`Busy`/409），
+      那里才把"现在不能做"变成拒绝。doctor 只负责**提前把话说明白**。
+    """
+    from . import devown as devown_mod
+    res = devown_mod.check(devown_mod.names_from_host(host))
+    if res["state"] == "free":
+        rep.ok("devown.free", "没有发现占用探针/串口的外部程序")
+    elif res["state"] == "busy":
+        rep.warn("devown.busy", "；".join(res["reasons"]) +
+                 "  → 烧录/调试/开串口前会先被拒，请先关掉它")
+    else:
+        rep.info("devown.unknown", "、".join(res["reasons"]))
+
+
+def check_drivers(cfg: Config, rep: Report) -> None:
+    """驱动三态：设备在不在 / 绑没绑对 / 是不是被换过驱动（P0-3）。
+
+    严重度口径（重要，别一刀切 fail）：
+      - 设备**根本没出现** → info：没插板是常态，不该吓人；
+      - 设备在但报 28 / 绑到 WinUSB → **fail**：这是"代码没错、环境错"的头号事故；
+      - 查询不到 → info：诚实说"不知道"，不折叠成"没有"。
+    """
+    from . import drivers as drivers_mod
+    try:
+        specs = drivers_mod.specs_from_cfg(cfg)
+    except Exception as exc:                    # noqa: BLE001
+        rep.warn("drivers.parse", f"适配包 drivers: 声明解析失败：{exc}")
+        return
+    if not specs:
+        rep.info("drivers.none", "没有适配包声明 drivers:（驱动绑定不参与本次体检）")
+        return
+
+    cached = None
+    try:
+        cached = drivers_mod.pnp_table()
+    except drivers_mod.PnpUnavailable:
+        cached = None
+
+    for spec in specs:
+        r = drivers_mod.probe(spec, cached)
+        code = f"drivers.{spec.pair}"
+        label = f"{spec.label}（{spec.pair}）"
+        if r["state"] == "ok":
+            rep.ok(code, f"{label}：{r['hint']}")
+        elif r["state"] == "unknown":
+            rep.info(code, f"{label}：{r['hint']}")
+        elif r["state"] == "missing":
+            present = [d for d in r.get("devices") or [] if d.get("present")]
+            if present:
+                rep.fail(code, f"{label}：{r['hint']}")
+            else:
+                rep.info(code, f"{label}：设备未连接（{r['hint']}）")
+        else:                                    # wrong-binding
+            rep.fail(code, f"{label}：{r['hint']}")
+
+
+def check_serial_identity(rep: Report, project: str, proj: dict) -> None:
+    """工程声明的 `serial.expect` 与当前实际设备身份是否一致（P1-4）。"""
+    ser = proj.get("serial") or {}
+    expect = ser.get("expect")
+    if not isinstance(expect, dict) or not expect:
+        return
+    port = str(ser.get("port") or "").strip()
+    if not port or port.lower() == "auto":
+        rep.info(f"proj.{project}.serial_identity",
+                 "声明了 serial.expect，但端口是 auto：接入时按物理身份挑口即可")
+        return
+    from . import serialport as sp
+    actual = sp.usb_identity(port)
+    state, detail = sp.identity_status(expect, actual)
+    code = f"proj.{project}.serial_identity"
+    if state == "ok":
+        rep.ok(code, f"{port}：{detail}")
+    elif state == "mismatch":
+        rep.fail(code, f"{port}：{detail} → 这块板不是这个工程的，别烧")
+    else:
+        rep.warn(code, f"{port}：{detail}")
+
+
 def run(cfg: Config, only: str | None = None, deep: bool = False,
         strict_lock: bool = False) -> Report:
     rep = Report()
     host = Host(cfg)
     check_host(cfg, rep, host)
+    check_external_holders(cfg, rep, host)
+    check_drivers(cfg, rep)
 
     names = [only] if only else list(cfg.projects)
     for name in names:
@@ -703,6 +795,7 @@ def run(cfg: Config, only: str | None = None, deep: bool = False,
             continue
         check_chip(rep, cfg, host, plan.chip)
         check_project(rep, cfg, host, plan)
+        check_serial_identity(rep, name, plan.proj)
         check_drift(rep, plan)
         if deep:
             deep_check(rep, plan)

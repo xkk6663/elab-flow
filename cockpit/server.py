@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import base64
+import hmac
 import mimetypes
 import os
 import queue
@@ -37,6 +38,7 @@ if str(_ROOT / "services") not in sys.path:
     sys.path.insert(0, str(_ROOT / "services"))
 
 from elab import adapt as adapt_mod                      # noqa: E402
+from elab import hardware_lease as lease_mod             # noqa: E402  硬件租约台账（P0-1）
 from elab import project_admin as project_admin_mod      # noqa: E402
 from elab import flash as flash_mod                      # noqa: E402
 from elab import debugsession as dbgsess_mod           # noqa: E402
@@ -66,6 +68,14 @@ from elab import setup as setup_mod                   # noqa: E402
 from elab import _yaml as yaml_mod                    # noqa: E402
 
 HOST = "127.0.0.1"            # ★ 只监听本地（§5.6：本地工具，不做远程暴露）
+#: 远程访问令牌（`--token` 未给时读这个环境变量）。
+#: 语义：**空 = 不鉴权**（此时只允许 loopback，`main()` 会拒绝非本机 `--host`）；
+#: 非空 = 所有 `/api/*` 必须带 ``Authorization: Bearer <token>``。
+#: 为什么要有它：接缝是"loopback HTTP ICD"，MCP 客户端（可能跑在另一台机器上）
+#: 需要跨网访问时，没有令牌就等于把烧录/串口权限广播给整个局域网。
+TOKEN_ENV = "ELAB_COCKPIT_TOKEN"
+#: 允许"免令牌"的本机监听地址（与 §5.6 一致）。
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", ""})
 #: ★ C34：默认端口**刻意避开 3333** —— openocd 的 gdb server 固定绑 3333，
 #:   驾驶舱若占住它，闭环 debug 步骤的 openocd 会静默退出（绑定失败），
 #:   症状是 debug_verify 误导性失败（实测事故 2026-10-06）。换端口用 --port。
@@ -88,222 +98,9 @@ DIST_DIR = _HERE / "web" / "dist"
 #     上面的 import 即本模块的 STEP_META / KERNEL_PLANS —— 保持模块级同名，
 #     免得 `server.STEP_META` 这类既有引用点失效。
 
-#: 串口词汇表（内核自描述，§16 / §4.4）：视图、表示、编码、行尾、解码器。
-#: 工具层与前端**只渲染**这里的清单；新增能力只改内核，别在工具层写死业务名词。
-SERIAL_META = {
-    "views": ["lines", "bytes", "terminal", "wave"],
-    # 「自动」不是一个编码，而是「让内核替你选」—— 但它确实能被
-    # resolve_payload 接受，所以作为可选项一起自描述，前端不用写死。
-    "formats": [*serialterm_mod.SEND_FORMATS, serialterm_mod.AUTO_FORMAT],
-    "encodings": ["utf-8", "gbk"],
-    "eols": list(serialterm_mod.EOLS.keys()),
-    "directions": ["all", "rx", "tx"],
-    "decoders": [*serialcodec_mod.DECODERS,
-                 {"id": "profile", "label": "项目帧协议",
-                  "channels": "fields",
-                  "desc": "按 projects/<name>.frames.json 的字段表解码"}],
-    # 帧协议配置（M5）：限制与校验目标由内核给出，面板不写死
-    "frames": {"max_profiles": sf.MAX_PROFILES, "max_fields": sf.MAX_FIELDS,
-               "max_frame_bytes": sf.MAX_FRAME, "max_file_bytes": sf.MAX_FILE,
-               "max_variants": sf.MAX_VARIANTS,
-               "types": list(sf.TYPES), "endians": list(sf.ENDIANS),
-               "checksums": list(sf.CHECKS),
-               "crc_presets": list(serialcodec_mod.CRC_PRESETS),
-               "cover_anchors": list(serialcodec_mod.COVER_ANCHORS),
-               "encodings": list(sf.ENCODINGS),
-               "escape_applies": list(sf.ESCAPE_APPLIES),
-               "max_array": sf.MAX_ARRAY,
-               "bit_orders": list(sf.BIT_ORDERS),
-               "length_field_types": list(sf.LENGTH_FIELD_TYPES),
-               # 声明式 schema：Agent/前端按此自行构造 profile，不猜字段
-               "schema": {
-                   "profile": {
-                       "id": "[a-z0-9_-]{1,32}",
-                       "label": "string",
-                       "kind": "binary",
-                       "frame": "frame（见下）",
-                       "checksum": ("{kind: none|sum8|xor8|crc8|crc16|crc32|"
-                                    "crc16modbus, at: tail|head, "
-                                    "preset?, poly?, init?, xorout?, refin?, "
-                                    "refout?, size?, endian?, offset?, "
-                                    "cover?: {from,to}}"),
-                       "escape": "{escape_byte, xor, targets[], applies}（可选）",
-                       "fields": "[field]（可选，variant 未命中时的兜底）",
-                       "variants": "[variant]（可选，最多 max_variants）",
-                       "allow_overlap": "bool=false（字段区间重叠必须显式允许）",
-                   },
-                   "frame": {
-                       "head_hex": "hex（可选；与 heads 互斥）",
-                       "heads": "[hex]（可选，1..4 个帧头，最长匹配优先）",
-                       "tail_hex": "hex（可选）",
-                       "length": "int|null（固定帧长，与 length_field 互斥）",
-                       "idle_gap_ms": "int（可选，1..5000；按空闲间隔切帧）",
-                       "max_bytes": "int（默认 256）",
-                       "length_field": {
-                           "offset": "int（从帧首字节算）",
-                           "type": "u8|u16",
-                           "endian": "le|be",
-                           "mul": "number=1（总长 = raw * mul + add）",
-                           "add": "number=0（可为负）",
-                       },
-                       "id_field": {
-                           "offset": "int",
-                           "type": "整数类型",
-                           "endian": "le|be",
-                           "bit_offset": "0..7（可选）",
-                           "bit_length": "1..32（可选）",
-                           "bit_order": "lsb0|msb0（可选）",
-                       },
-                   },
-                   "escape": {
-                       "escape_byte": "0x 字节",
-                       "xor": "0x 字节（转义后与原字节异或）",
-                       "targets": "[0x 字节]（需要转义的字节，含 escape_byte 自身）",
-                       "applies": "payload（默认，校验字节不转义）|body",
-                   },
-                   "field": {
-                       "name": "string（profile 内唯一）",
-                       "type": "u8|u16|u24|u32|i8|i16|i24|i32|f16|f32|f64|ascii|str|bytes",
-                       "offset": "int",
-                       "endian": "le|be",
-                       "length": "ascii/str/bytes 必填",
-                       "encoding": "utf-8|gbk|ascii|latin-1（ascii/str）",
-                       "scale": "number=1",
-                       "bias": "number=0",
-                       "unit": "string",
-                       "enum": "{raw: label}（可选；有 enum 时不做波形通道）",
-                       "bits": "{bit: label}（可选，位标志；原始值仍保留）",
-                       "array": "{count: int, stride: int}（重复块，展开为 name[i]）",
-                       "plot": "bool",
-                       "bit_offset": "0..7（可选，需同时给 bit_length）",
-                       "bit_length": "1..32（可选；只对整型）",
-                       "bit_order": "lsb0|msb0（默认 lsb0）",
-                   },
-                   "variant": {
-                       "id": "int 或 0x 十六进制字符串",
-                       "label": "string",
-                       "fields": "[field]",
-                       "checksum": "可选；不写则用 profile.checksum",
-                   },
-               },
-               "templates": {"path": str(sf.TEMPLATE_SUBDIR),
-                             "list": "/api/serial/frames/templates",
-                             "import": "/api/serial/frames/templates/import"},
-               "endpoints": {"load": "/api/serial/frames",
-                             "save": "/api/serial/frames",
-                             "preview": "/api/serial/frames/preview",
-                             "encode": "/api/serial/frames/encode",
-                             "learn": "/api/serial/frames/learn",
-                             "verify": "/api/serial/frames/verify",
-                             "auto": "/api/serial/frames/auto",
-                             "codegen": "/api/serial/frames/codegen",
-                             "templates": "/api/serial/frames/templates",
-                             "template_import":
-                                 "/api/serial/frames/templates/import"},
-               "learn": {"min_head_hits": framelearn_mod.MIN_HEAD_HITS,
-                         "auto_min_score": framelearn_mod.AUTO_MIN_SCORE,
-                         "auto_margin": framelearn_mod.AUTO_MARGIN,
-                         "checksum_probes": list(framelearn_mod.LEARN_CHECKSUMS),
-                         "note": ("learn 只产草稿（不落盘）：保存仍走 save 的 "
-                                  "rev 乐观锁；草稿可直接喂 preview/verify")}},
-    "features": ["hex", "search", "clear", "pause", "epoch", "lease",
-                 "capture", "capture_export", "waveform",
-                 # 通用发送面板（P1）：自动格式识别 + 服务端字节预览
-                 "auto_format", "send_preview",
-                 # 会话级共享解码：agent 选的 decoder 与面板同图（P3.5）
-                 "decoder_share", "decoded_frames",
-                 # 自定义发送组件（M1）：chips / 参数 / 预览 / 单条发送
-                 "send_widgets", "widget_dry_run", "widget_jobs",
-                 # 序列 / 周期（M2）：send+delay+wait、固定节拍、暂停/取消
-                 "widget_sequence", "widget_wait", "widget_repeat", "widget_pause",
-                 # 发送框的瞬态周期任务（不落盘，与组件同一引擎）
-                 "raw_loop",
-                 # 线参数（M1）：7E1/2 停止位/流控 —— 打开时生效
-                 "line_config",
-                 # DTR/RTS 原始控制 + 包内数据驱动的复位/下载序列（M1）
-                 "dtr_rts", "reset_presets",
-                 # 会话韧性（M2）：掉线自动重连 + 闭环让位/回归 + 速率统计
-                 "reconnect", "conn_state", "run_yield", "rate_stats",
-                 # 日志诊断（M6）：结构化 panic + 地址符号化
-                 "log_profiles", "panic_issues", "symbolize",
-                 # 帧协议（M5）：配置读写 + 无硬件预览 + 实时字段表
-                 "frame_profiles", "frame_preview", "frame_fields",
-                 # 帧协议增强（P0/P1）：位域 / 变长 / 多 ID / 反向组帧 / 模板
-                 "frame_bitfields", "frame_length_field", "frame_variants",
-                 "frame_encode", "frame_templates", "agent_frame_edit",
-                 # 帧协议补强（P2.2）：校验预设/覆盖范围、转义、多帧头、
-                 # 空闲分包、数组/字符串/f16/位标志、重叠校验、错误分类
-                 "frame_checksum_presets", "frame_escape", "frame_multi_head",
-                 "frame_idle_gap", "frame_arrays", "frame_strings",
-                 "frame_half_float", "frame_flag_bits", "frame_overlap_check",
-                 "frame_error_reasons",
-                 # Agent 生产力（P4）：抓包学习 / round-trip / 自动匹配 / C 头
-                 "frame_learn", "frame_verify", "frame_auto", "frame_codegen",
-                 # 观测（P3）：帧级健康度 + 触发式录制
-                 "frame_stats", "capture_trigger",
-                 # 网络传输（M4）：TCP 客户端/服务端 + UDP，默认只绑回环
-                 "net_transport", "udp", "allow_remote",
-                 # Modbus RTU 主站（协议计划 §5.5）：事务、寄存器映射、轮询
-                 "modbus_rtu", "modbus_poll", "modbus_map", "modbus_write"],
-    # 传输种类（M4，内核自描述）：面板按此渲染「连接方式」，不写死业务名词
-    "transports": {
-        "kinds": list(serialtransport_mod.KINDS),
-        "default": "serial",
-        "net": {
-            "defaults": serialtransport_mod.netio.NET_DEFAULTS,
-            "loopback_only": True,
-            "note": ("默认只允许 127.0.0.1 / localhost；跨机连接需显式 "
-                     "allow_remote（面板首次放开要弹警告）。TCP 服务端一次"
-                     "只服务一个客户端，客户端断开视为链路断开并触发重连。"),
-        },
-        # RTT（C38）：走调试线读目标 RAM，无 COM、无波特率。面板据此把
-        # 「端口/线参数」替换成「通道号 + 停核策略」，而不是显示成空下拉框。
-        "rtt": {
-            "note": "SEGGER RTT：用调试探针读目标 RAM 里的环形缓冲，不占串口",
-            "fields": ["project", "channel", "symbol", "addr", "scan", "halt",
-                       "ram_image", "base"],
-            "halt_modes": ["auto", "running", "halt"],
-            "no_baud": True,
-        },
-    },
-    # 组件词汇与限制（内核自描述；工具层/前端只渲染，不写死）
-    "widget": serialwidgets_mod.meta(),
-    # 线参数（M1）：面板只渲染这些枚举；默认 8N1 = 旧行为
-    "line": {
-        "data_bits": [5, 6, 7, 8],
-        "parity": list(serialport_mod.PARITIES),
-        "stop_bits": list(serialport_mod.STOP_BITS),
-        "flow": list(serialport_mod.FLOWS),
-        "default": serialport_mod.LineConfig().as_dict(),
-        "text_forms": ["8N1", "7E1", "8O2", "5N1.5"],
-        "note": "线参数是打开时属性 —— 改后需重开监视/发送才生效",
-    },
-    # 重连（M2）：默认开、200ms→5s 无限退避（附录 B）
-    "reconnect": {
-        "default": dict(serialmon_mod.RECONNECT_DEFAULT),
-        "backoff_ms": [200, 400, 800, 1600, 3200, 5000],
-        "states": ["live", "reconnecting", "suspended", "closed"],
-    },
-    # 缓冲上限（M2 统计）：面板只渲染，不写死数字
-    "buffer": serialmon_mod.limits(),
-    # 日志诊断（M6）：profile 来自包/工程数据；内核只有通用解释器
-    "log_profiles": {"source": "/api/serial/log-profiles",
-                     "issues": "/api/serial/monitor/issues",
-                     "symbolize": "/api/serial/symbolize",
-                     "kinds": ["panic", "assert", "hardfault", "reset"],
-                     "session_scoped": True},
-    # 闭环前后监视的处理：open（默认）/ restore / off
-    "run_yield": {"resume_after_run": ["open", "restore", "off"],
-                  "default": "open",
-                  "note": "闭环占用串口时监视自动让位；run 结束按此策略回归"},
-    # 定时发送的限制（不写死在面板里）：间隔下限、单任务最长时长、count 语义
-    "loop": {
-        "min_interval_ms": serialwidgets_mod.MIN_REPEAT_MS,
-        "max_duration_s": serialwidgets_mod.MAX_REPEAT_S,
-        "count_zero_means": "until_stop",
-        "interleaving": "exclusive",
-    },
-}
+#: 串口词汇表已搬到 `services/elab/serialmeta.py`（与 flow.py 对称）。
+#: 这里从内核引用、保持模块级同名，`server.SERIAL_META` 等既有引用点不受影响。
+from elab.serialmeta import SERIAL_META                 # noqa: E402
 
 #: Modbus 自描述（协议计划 §5.5）：功能码 / 类型 / 字序 / 限制 / 异常码 / 错误分类
 #: 全部来自 ``elab.modbus``，时间参数来自 ``elab.modbusmaster`` —— 面板与 Agent
@@ -489,7 +286,7 @@ def _frame_bytes_of(body: dict, cfg: Config) -> bytes:
     return b""
 
 
-COCKPIT_VERSION = "4.1.0"
+COCKPIT_VERSION = "4.2.0"
 
 
 def _sync_serial_decoder(cfg, project: str, pid: str, deleted: bool) -> None:
@@ -1406,6 +1203,24 @@ def _serial_blocker(mgr: "RunManager") -> dict | None:
     return None
 
 
+# ── 硬件租约台账（P0-1）────────────────────────────────────────────
+def _external_holders(cfg: Config) -> list:
+    """外部程序占用（P0-2）：给 `/api/hardware` 用。
+
+    ★ 这里只**报告**，不在这里拦：拦截在 flash/debug/monitor 的前置，
+      因为"Keil 开着"不等于"现在这次操作不能用"。
+    """
+    try:
+        from elab import devown as devown_mod
+        host = Host(cfg)
+        res = devown_mod.check(devown_mod.names_from_host(host))
+    except Exception:                     # noqa: BLE001 —— 台账不能因为进程表读不到就 500
+        return []
+    if res.get("state") == "busy":
+        return res.get("holders") or []
+    return []
+
+
 # ── 闭环与监视：让位 / 回归（M2 §4.3.6）──────────────────────────
 #: 引用计数：并行的 serial 相关 run 全部结束才回归一次（不重复开）。
 _YIELD_LOCK = threading.Lock()
@@ -2091,6 +1906,30 @@ class CockpitHandler(BaseHTTPRequestHandler):
         except OSError:
             self.close_connection = True
 
+    def _guard_auth(self) -> bool:
+        """API 鉴权（跨宿主机）：配了令牌就必须带 Bearer。返回 False 表示已回 401。
+
+        为什么只拦 ``/api/*``：静态资源只是前端壳，没有数据面；而 ``/api/*``
+        覆盖起 run、烧录、串口读写 —— 这些是「能碰硬件」的动作。
+
+        为什么用 ``hmac.compare_digest``：定长比较，避免时序侧信道。同机威胁
+        不大，但代价只是一次函数调用，没有理由省。
+        """
+        token = getattr(self, "token", "")
+        if not token:
+            return True
+        if not urlparse(self.path).path.startswith("/api/"):
+            return True
+        raw = (self.headers.get("Authorization") or "").strip()
+        got = raw[7:].strip() if raw.lower().startswith("bearer ") else raw
+        if hmac.compare_digest(got, token):
+            return True
+        self.close_connection = True
+        self._err(401, "需要 Authorization: Bearer <token>"
+                       "（服务端已设置 ELAB_COCKPIT_TOKEN；"
+                       "本机使用可不设令牌，见 docs/agent/MCP.md）")
+        return False
+
     def _guard_write(self) -> bool:
         """写请求入口闸门（C39a）：拒跨站 + 拒非 JSON 类型。返回 False 表示已回错误。
 
@@ -2274,11 +2113,19 @@ class CockpitHandler(BaseHTTPRequestHandler):
 
     # ── 路由 ────────────────────────────────────────────────────
     def do_GET(self):                                  # noqa: N802
+        if not self._guard_auth():
+            return
         u = urlparse(self.path)
         path, qs = u.path, parse_qs(u.query)
         try:
             if path == "/api/capabilities":
                 return self._json(capabilities(self.cfg, self.mgr))
+            if path == "/api/hardware":
+                # 硬件租约台账（P0-1）：谁占着哪块硬件、为什么、多久了。
+                # 只读投影；串口开/关的权威仍在 _serial_yield_* 那边。
+                snap = lease_mod.snapshot()
+                snap["external"] = _external_holders(self.cfg)
+                return self._json(snap)
             if path == "/api/projects":
                 return self._json(project_cards(self.cfg))
             if path == "/api/packs":
@@ -2555,7 +2402,7 @@ class CockpitHandler(BaseHTTPRequestHandler):
         return self.do_GET()
 
     def do_POST(self):                                 # noqa: N802
-        if not self._guard_write():
+        if not self._guard_auth() or not self._guard_write():
             return
         u = urlparse(self.path)
         try:
@@ -3462,7 +3309,7 @@ class CockpitHandler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):                               # noqa: N802
         """``DELETE /api/debug/session`` —— 关闭会话并恢复运行（D8/C36）。"""
-        if not self._guard_write():
+        if not self._guard_auth() or not self._guard_write():
             return
         u = urlparse(self.path)
         try:
@@ -4047,7 +3894,7 @@ class CockpitServer(ThreadingHTTPServer):
 
 def make_server(cfg: Config, *, host: str = HOST, port: int = DEFAULT_PORT,
                 dist: Path | None = None, verbose: bool = False,
-                log=print) -> CockpitServer:
+                token: str | None = None, log=print) -> CockpitServer:
     mgr = RunManager(cfg, log=log)
     dbg = DebugManager(cfg, mgr, log=log)
     pkg_jobs = PkgJobManager()
@@ -4058,6 +3905,8 @@ def make_server(cfg: Config, *, host: str = HOST, port: int = DEFAULT_PORT,
     handler.pkg_jobs = pkg_jobs
     handler.dist = Path(dist) if dist else DIST_DIR
     handler.sse_sem = threading.Semaphore(MAX_SSE_CONNS)
+    #: 空串 = 不鉴权（只应出现在 loopback 监听下，见 main() 的启动前校验）。
+    handler.token = str(token or os.environ.get(TOKEN_ENV) or "").strip()
     # 包操作完成后**重建 Config**（芯片/工程对运行中的驾驶舱立即生效）。
     # 与 /api/adapt 写盘后的重载同源：原子替换类属性，在途请求握旧引用跑完。
     def _reload_pack_cfg():
@@ -4094,7 +3943,22 @@ def main(argv=None) -> int:
     ap.add_argument("--logfile", help="stdout/stderr 重定向到文件（pythonw 无窗口部署用；"
                                       "行缓冲，替代'最小化控制台'的日志能力）")
     ap.add_argument("-v", "--verbose", action="store_true", help="打印访问日志")
+    ap.add_argument("--token", default=os.environ.get(TOKEN_ENV),
+                    help="远程访问令牌（默认读 ELAB_COCKPIT_TOKEN）：所有 /api/* 需带 "
+                         "Authorization: Bearer <token>；不给则只允许本机监听")
     args = ap.parse_args(argv)
+
+    token = str(args.token or "").strip()
+    # ★ 启动前校验，而不是"绑上再说"：对外监听从不是默认意图，
+    #   没有令牌的 0.0.0.0 等于把烧录/串口权限广播给整个局域网。
+    #   更安全的跨机做法是 SSH 隧道（端口转发），根本不用改监听地址。
+    if args.host not in LOOPBACK_HOSTS and not token:
+        print("[cockpit] 拒绝对外监听：--host 不是本机地址时必须给 --token"
+              "（或设 ELAB_COCKPIT_TOKEN）", file=sys.stderr)
+        print("[cockpit] 更安全的跨机做法：不暴露端口，用 SSH 隧道"
+              "（ssh -L 8333:127.0.0.1:8333 <host>），见 docs/agent/MCP.md",
+              file=sys.stderr)
+        return 2
 
     if args.logfile:
         # C32 教训：重定向 stdout 在 GBK 代码页下会因 ✓ 字符崩服务 —— 显式 utf-8。
@@ -4109,7 +3973,7 @@ def main(argv=None) -> int:
     cfg = Config(args.root)
     dist = None if args.reload else (Path(args.dist) if args.dist else None)
     srv = make_server(cfg, host=args.host, port=args.port, dist=dist,
-                      verbose=args.verbose)
+                      verbose=args.verbose, token=token)
     ready = (Path(dist) if dist else DIST_DIR) / "index.html"
     # ★ 打印**实际绑定**的端口，而不是请求值：`--port 0` 时由 OS 分配，
     #   请求值恒为 0（打印 0 会让调用方无法据此连接 —— DSH 插件托管正是这种用法）。
@@ -4119,6 +3983,8 @@ def main(argv=None) -> int:
     print(f"[cockpit] 监听 http://{args.host}:{bound_port}/")
     print(f"[cockpit] 前端产物 {'✓ ' + to_fwd(ready) if ready.exists() else '✗ 缺失（见页面提示）'}")
     print(f"[cockpit] 运行产物 {to_fwd(srv.run_manager.runs_dir)}")
+    if token:
+        print("[cockpit] 鉴权：已启用（/api/* 需 Authorization: Bearer <token>）")
     print("[cockpit] Ctrl-C 退出")
     try:
         srv.serve_forever()

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from . import toolbinding
 from .config import Config, ElabError, Host, to_fwd
 from .ota_layout import gen_header_path, normalize_ota_layout
 from .version import parse_version
@@ -97,14 +98,12 @@ class Plan:
         """
         dbg = self.chip.get("debug") or {}
         backend = str(dbg.get("backend") or "openocd")
-        # ESP-IDF 的 OpenOCD / GDB 与 ARM 那套是两套独立安装，不能混用
-        esp_idf = backend in ("esp-idf", "idf")
-        gdb = (self.host.gdb_riscv or self.host.gdb) if esp_idf else self.host.gdb
-        openocd = (self.host.openocd_esp32 or self.host.openocd) if esp_idf else self.host.openocd
-        openocd_scripts = (
-            (self.host.openocd_esp32_scripts or self.host.openocd_scripts)
-            if esp_idf else self.host.openocd_scripts
-        )
+        # ★ 工具绑定来自包声明（`debug.tools`）：GDB / OpenOCD 可能是两套独立安装，
+        #   但"哪套"是数据，不是 `if backend == ...` —— 见 elab/toolbinding.py。
+        gdb = toolbinding.gdb(self.host, self.chip)
+        bound = toolbinding.openocd(self.host, self.chip)
+        openocd = bound["path"]
+        openocd_scripts = bound["scripts"]
         probe = self.host.probe(self.probe) if self.probe else {}
         interface = probe.get("interface_cfg") or dbg.get("openocd_interface") or ""
         if not interface and probe.get("backend"):
@@ -127,7 +126,8 @@ class Plan:
             "svd_name": str(dbg.get("svd") or ""),
             # C33e 判据：声明了 flash.images = 只调试已烧录镜像，不 load。
             # ESP-IDF 的调试镜像已由 idf.py flash 烧进 flash，GDB 不做 load。
-            "load": (False if esp_idf else not bool(self.flash_images)),
+            # ★ 具体规则在工具绑定层（`debug.gdb_load` 可显式覆盖）。
+            "load": toolbinding.gdb_load(self.chip, self.flash_images),
             "flash_images": list(self.flash_images),
             "gdb_script": to_fwd(self.gdb_script),
             "work_dir": self.work_dir,

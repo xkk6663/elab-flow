@@ -39,6 +39,7 @@ import type {
   SerialWidgetsDoc,
   SerialPreviewResult,
   SerialWriteResult,
+  SerialXferResult,
 } from '../domain/icd.ts'
 import type { RunArbiter } from '../domain/arbiter.ts'
 
@@ -186,6 +187,18 @@ export interface SerialPort {
     sessionId?: string
   }): Promise<SerialWidgetRunResult>
   serialMonitor(after?: number, sessionId?: string): Promise<SerialMonitorTail>
+  /** 二进制文件直传（XMODEM/YMODEM）：与按行发送分开，走独立的 HTTP 二进制入口。
+   *  ★ 曾经由面板直接 import `kernel-http/icd-client` 调用，违反适配器隔离；
+   *    现在是一个端口方法（组装点仍注入同一个 elabApi，结构上直接兼容）。 */
+  serialXfer(opts: {
+    project: string
+    file: Blob
+    name: string
+    proto?: string
+    port?: string
+    baud?: number
+    sessionId?: string
+  }): Promise<SerialXferResult>
   serialMonitorBytes(
     after?: number,
     opts?: { dir?: 'all' | 'rx' | 'tx'; limit?: number; sessionId?: string },

@@ -5,7 +5,7 @@
 - **无人审核**：作者把仓库打上 ``elab-pack`` topic 即自动上架；没有 PR、
   没有人工评审。准入完全由**机器校验**决定（与 ``elab pkg install`` 同一套
   ``validate_manifest`` / ``audit_dir`` / ``tree_hash``）。
-- **哈希由 bot 亲自算**：索引里的 ``sha256`` 来自 ``pkg.tree_hash``，
+- **哈希由 bot 亲自算**：索引里的 ``sha256`` 来自 ``packio.tree_hash``，
   作者无法自报；安装时内核仍会强校验。
 - **跳过而非阻断**：单个仓库校验失败只记入 ``report``，不影响其他包上架；
   只有发现接口本身失败才让整轮失败（避免把好索引写成空的）。
@@ -25,8 +25,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from . import pkg
-from .config import ElabError
+from . import packio
+from .errors import ElabError
 
 GITHUB_API = "https://api.github.com"
 #: 作者给自己的仓库打这个 topic 即自动进入市场（无需任何提交/审核）。
@@ -170,10 +170,10 @@ def inspect_pack_dir(pack_dir: Path, *, url: str = "", ref: str = "",
     这里**不联网**、不 clone，纯本地判定 —— 单测可直接喂临时目录。
     """
     try:
-        man = pkg.read_manifest(pack_dir)
-    except pkg.PackError as exc:
+        man = packio.read_manifest(pack_dir)
+    except packio.PackError as exc:
         return None, [str(exc)]
-    problems = pkg.validate_manifest(man, pack_dir)
+    problems = packio.validate_manifest(man, pack_dir)
     if not _gitattributes_ok(pack_dir):
         problems.append("缺少 `.gitattributes` 或未声明 `* -text`"
                         "（内容哈希按字节计算，换行转换会让 sha256 对不上）")
@@ -190,18 +190,18 @@ def inspect_pack_dir(pack_dir: Path, *, url: str = "", ref: str = "",
         "status": "community",
         "license": str(man["license"]),
         "requires": man.get("requires") or {},
-        "chips": pkg.refs_in_pack(pack_dir),
+        "chips": packio.refs_in_pack(pack_dir),
         "source": {"type": "git", "url": url, "ref": ref},
-        "sha256": pkg.tree_hash(pack_dir),
+        "sha256": packio.tree_hash(pack_dir),
     }
     return entry, []
 
 
 def _inspect_git(url: str, ref: str) -> tuple[dict | None, list[str]]:
     try:
-        with pkg._materialize(git=url, ref=ref) as (pack_dir, _origin):  # noqa: SLF001
+        with packio.materialize(git=url, ref=ref) as (pack_dir, _origin):
             return inspect_pack_dir(pack_dir, url=url, ref=ref)
-    except pkg.PackError as exc:
+    except packio.PackError as exc:
         return None, [str(exc)]
     except Exception as exc:                       # noqa: BLE001
         return None, [f"拉取仓库失败：{exc}"]
@@ -241,7 +241,7 @@ def dedupe(entries: list[dict]) -> tuple[list[dict], list[dict]]:
 
 def payload(entries: list[dict]) -> dict:
     """索引正文（确定性：排序、无时间戳）。"""
-    return {"schema_version": pkg.PACK_SCHEMA_VERSION,
+    return {"schema_version": packio.PACK_SCHEMA_VERSION,
             "packs": sorted(entries, key=lambda e: str(e.get("name")))}
 
 
@@ -289,7 +289,7 @@ def build_remote_index(*, token: str | None = None, topic: str = DEFAULT_TOPIC,
     inspect = inspect or _inspect_git
     entries: list[dict] = []
     api_failed = 0
-    report = {"schema_version": pkg.PACK_SCHEMA_VERSION,
+    report = {"schema_version": packio.PACK_SCHEMA_VERSION,
               "topic": topic, "discovered": len(repos),
               "accepted": [], "rejected": []}
     for repo in repos:

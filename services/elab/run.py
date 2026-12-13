@@ -31,17 +31,17 @@ from pathlib import Path
 from . import builder, doctor as doctor_mod, flash as flash_mod
 from . import monitor as monitor_mod
 from . import serialport as serialport_mod
+from . import flow as flow_mod
+from . import subst as subst_mod
 from ._winproc import proc_kwargs
 from .config import Config, ElabError, Host, to_fwd
 from .kernel.events import (ACTOR_AGENT, SERIAL_CLOSE, SERIAL_CLOSED_LOOP,
                             SERIAL_LINE, SERIAL_OPEN, EventLog)
 from .plan import plan_for
 
-#: 可执行的步骤。前 5 个与 ``ci/matrix.yaml`` 的 ``steps`` 取值**同源**（K9：不复制流程），
-#: ``monitor`` 是驾驶舱扩展（矩阵里没有，因为它是 §16 判据引擎的入口）。
-ALL_STEPS: tuple[str, ...] = (
-    "doctor", "doctor_deep", "build", "flash", "debug_verify", "monitor",
-)
+#: 可执行的步骤 —— **事实源在 ``elab.flow``**（与 ``STEP_META`` 同居，见架构审查 P1-a）：
+#: 步骤词汇是业务词汇，编排层只消费，不再各存一份。
+ALL_STEPS: tuple[str, ...] = flow_mod.ALL_STEPS
 
 #: 驾驶舱默认两步（= M1 验收范围：doctor + build）。
 #: 刻意用浅 ``doctor`` 而不是 ``doctor_deep``：后者会真跑一次 configure，
@@ -54,30 +54,12 @@ ONHW_STEPS: frozenset[str] = frozenset({"flash", "debug_verify", "monitor"})
 #: 项目声明工具步骤前缀（``tool:<name>``，定义在 ``projects/*.yaml`` 的
 #: ``tools:`` 节）。★ 这是**通用机制**而非业务：框架只知道"跑项目声明的命令、
 #: 逐行进事件流"，命令本身与业务语义全部留在项目 YAML 里 —— 纯度原则不受影响。
-TOOL_PREFIX = "tool:"
+#: 事实源在 ``elab.flow``（provider 也要用，不能再从 run 取）。
+TOOL_PREFIX = flow_mod.TOOL_PREFIX
 
-#: ``${env:NAME}`` 模板（``tools.<name>.env`` → 进程环境依次查找）。
-_ENV_REF_RE = re.compile(r"\$\{env:([A-Za-z_][A-Za-z0-9_]*)\}")
-#: ``${host:tools.idf.python}`` —— 引用 L0 主机事实源，项目 YAML 不写死路径。
-_HOST_REF_RE = re.compile(r"\$\{host:([^}]+)\}")
 #: ``${json_args:FILE#KEY}`` 整段 argv 展开（如 esptool 的 offset/file 对）。
 _JSON_ARGS_RE = re.compile(r"^\$\{json_args:(.+)#([^#]+)\}$")
 
-#: ``${host:...}`` 的短名 → Host 属性（Host 属性已含环境变量覆盖）。
-_HOST_ALIASES = {
-    "idf.python": "idf_python",
-    "idf.path": "idf_root",
-    "idf.idf_path": "idf_root",
-    "idf.root": "idf_root",
-    "idf.tools_path": "idf_tools_path",
-    "idf.version": "idf_version",
-    "idf.venv": "idf_venv",
-    "gdb_riscv": "gdb_riscv",
-    "gdb_riscv.path": "gdb_riscv",
-    "openocd_esp32": "openocd_esp32",
-    "openocd_esp32.path": "openocd_esp32",
-    "openocd_esp32.scripts": "openocd_esp32_scripts",
-}
 #: ``env_from_cmd`` 只认 ``KEY=VALUE`` 行；``WARNING: ...`` 之类自然被排除。
 _KEYVAL_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
@@ -91,15 +73,9 @@ class RunError(ElabError):
 
 
 # ── 路径 ─────────────────────────────────────────────────────────
-def runs_dir_for(cfg: Config) -> Path:
-    """运行产物目录（技术方案 §4.3.4）。
-
-    可在 ``elab.host.yaml`` 用 ``cockpit.runs_dir`` 覆盖；默认 ``.work/.cockpit/runs``。
-    """
-    override = ((cfg.host or {}).get("cockpit") or {}).get("runs_dir")
-    if override:
-        return Path(cfg.resolve(override, {"ELAB_ROOT": to_fwd(cfg.root)}))
-    return Path(cfg.root) / ".work" / ".cockpit" / "runs"
+#: 运行产物目录：实现搬到 ``elab.subst``（provider 也要用，不该反向依赖编排）。
+#: 这里保留同名符号，既有调用方（server / CLI / serialconsole）不用改。
+runs_dir_for = subst_mod.runs_dir_for
 
 
 def parse_steps(spec: str | None, *, default=DEFAULT_STEPS) -> list[str]:
@@ -260,61 +236,23 @@ def _tool_subs(cfg: Config, project: str, proj: dict, strings) -> dict:
 
 
 def _host_value(cfg: Config, key: str) -> str:
-    """``${host:...}`` → L0 主机事实源（Host 属性优先，其次 yaml 点路径）。"""
-    host = Host(cfg)
-    attr = _HOST_ALIASES.get(key) or key.replace("-", "_").replace(".", "_")
-    if hasattr(host, attr):
-        val = getattr(host, attr)
-        if isinstance(val, str) and val.strip():
-            return val
-    node = cfg.host
-    for part in key.split("."):
-        if not isinstance(node, dict) or part not in node:
-            node = None
-            break
-        node = node[part]
-    if isinstance(node, str) and node.strip():
-        return cfg.resolve(node)
-    raise RunError(f"未定义的主机事实源 ${{host:{key}}}（见 elab.host.yaml）")
+    """``${host:...}`` → L0 主机事实源；实现搬到 ``elab.subst``，这里保持 RunError 语义。"""
+    try:
+        return subst_mod.host_value(cfg, key)
+    except subst_mod.SubstError as exc:
+        raise RunError(str(exc)) from None
 
 
 def _sub_text(s: str, subs: dict, env_spec: dict, name: str,
               cfg: Config | None = None) -> str:
-    """项目模板变量 + ``${env:NAME}`` + ``${host:...}``。
+    """项目模板变量 + ``${env:NAME}`` + ``${host:...}``（实现见 ``elab.subst.sub_text``）。
 
-    三者可能互相嵌套（如 ``IDF_PATH: "${host:tools.idf.idf_path}"``），
-    故解析到稳定为止；命中不到就 fail-fast，不把 ``${...}`` 漏给子进程。
+    包一层是为了**不改变报错类型**：既有调用方与测试都按 ``RunError`` 捕获。
     """
-    for k, v in subs.items():
-        s = s.replace("${" + k + "}", v)
-
-    def _repl(m: re.Match) -> str:
-        key = m.group(1)
-        if key in env_spec:
-            return str(env_spec[key])
-        if key in os.environ:
-            return os.environ[key]
-        raise RunError(f"tools.{name} 引用了未定义环境变量 ${{env:{key}}}")
-
-    def _host_repl(m: re.Match) -> str:
-        if cfg is None:
-            raise RunError(f"tools.{name} 无法解析 ${{host:{m.group(1)}}}（缺少配置上下文）")
-        return _host_value(cfg, m.group(1))
-
-    for _ in range(10):
-        new = _ENV_REF_RE.sub(_repl, s)
-        new = _HOST_REF_RE.sub(_host_repl, new)
-        if new == s:
-            break
-        s = new
-    # ★ fail-fast：未知命名空间不允许漏给子进程（技术方案 §4.5.4）。
-    #   ``${json_args:...}`` 是整段 argv 展开，留到 _expand_json_args 处理。
-    bad = re.search(r"\$\{(?!json_args:)[^{}]+\}", s)
-    if bad:
-        raise RunError(
-            f"tools.{name} 引用了未知模板 {bad.group(0)}"
-            f"（可用：项目变量 / ${{env:...}} / ${{host:...}} / ${{chip.*}}）")
-    return s
+    try:
+        return subst_mod.sub_text(s, subs, env_spec, name, cfg)
+    except subst_mod.SubstError as exc:
+        raise RunError(str(exc)) from None
 
 
 def _json_offset_key(k) -> tuple[int, int]:
@@ -919,6 +857,13 @@ def preview(cfg: Config, project: str, *, steps=None, clean: bool = False,
 
     out = {"project": project, "steps": list(steps), "clean": bool(clean),
            "jobs": jobs, "plan": plan, "warnings": warnings}
+    # ★ 参数快照摘要（S1：只算不拦）。让人在按"跑全闭环"之前能看见
+    #   「我同意的到底是哪一份参数」；后续 confirm 门禁直接复用它。
+    try:
+        from . import plandigest as plandigest_mod
+        out["digest"] = plandigest_mod.digest(_p(), steps) if "p" in _plan_cache else None
+    except ElabError:
+        out["digest"] = None
     if tc.provider.source != "builtin":
         out["provider"] = {"name": tc.provider.name, "version": tc.provider.version,
                            "source": tc.provider.source, "path": tc.provider.path}
@@ -961,6 +906,9 @@ def render_preview(pv: dict) -> str:
     if pv.get("jobs"):
         head += f"  -j {pv['jobs']}"
     L = [head, "（只读预览：下列命令**不会**被执行）"]
+    dg = pv.get("digest")
+    if dg:
+        L.append(f"参数快照 {dg['plan_digest']}（确认 = 这一份参数）")
     p = pv.get("provider")
     if p:
         L.append(f"provider={p['name']}@{p['version']}  source={p['source']}  {p.get('path', '')}")

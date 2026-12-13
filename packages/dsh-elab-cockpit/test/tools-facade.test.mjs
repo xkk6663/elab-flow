@@ -11,13 +11,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { LEGACY_TOOLS, TOOL_CONTRACTS, TOOL_GROUPS } from '../src/domain/tools.ts'
+import { LEGACY_TOOLS, TOOL_CONTRACTS, TOOL_GROUPS, callKind } from '../src/domain/tools.ts'
 import { registerElabTools } from '../src/adapters/dsh-tools/tools.ts'
 import { legacyNames, legacyToolDefinitions } from '../src/adapters/dsh-tools/legacy.ts'
 import { debugAction } from '../src/adapters/dsh-tools/debug-ops.ts'
 import { frameAction, frameLearnAction } from '../src/adapters/dsh-tools/frame-ops.ts'
 import { modbusAction } from '../src/adapters/dsh-tools/modbus-ops.ts'
-import { pkgAction } from '../src/adapters/dsh-tools/pkg-ops.ts'
+import { adaptTool, pkgAction } from '../src/adapters/dsh-tools/pkg-ops.ts'
 import { runAction } from '../src/adapters/dsh-tools/run-ops.ts'
 import { serialAction } from '../src/adapters/dsh-tools/serial-ops.ts'
 
@@ -31,11 +31,12 @@ function registeredNames(mode) {
   return names
 }
 
-test('注册面：facade 模式只注册新工具（15 个），且与契约一一对应', () => {
+test('注册面：facade 模式只注册新工具，且与契约一一对应', () => {
   const names = registeredNames('facade')
   assert.deepEqual([...names].sort(), Object.keys(TOOL_CONTRACTS).sort())
-  // 15 = 7 门面（run/serial/debug/frame/frame_learn/pkg/modbus）+ 8 细粒度
-  assert.equal(names.length, 15, '门面 + 细粒度应为 15 个注册工具')
+  // 16 = 7 门面（run/serial/debug/frame/frame_learn/pkg/modbus）+ 1 单动作（adapt）+ 8 细粒度
+  assert.equal(names.length, 16, '门面 + 单动作 + 细粒度应为 16 个注册工具')
+  assert.equal(Object.keys(TOOL_CONTRACTS).length, names.length, '契约数必须等于注册数（计数唯一事实源）')
   for (const name of names) assert.match(name, /^elab_/)
 })
 
@@ -142,12 +143,12 @@ test('门面：未知 action 回结构化错误（不抛异常、不静默）', 
 test('门面：契约里的 action 枚举与实现分支一致（枚举里的都能进，不多不少）', async () => {
   // 逐个门面：枚举里的 action 不应回 bad-action；不在枚举里的应回 bad-action。
   const cases = [
-    ['elab_run', runAction, ['build', 'triple', 'loop', 'step', 'preview', 'cancel']],
-    ['elab_serial', serialAction, ['monitor', 'write', 'decode', 'decoded', 'stats', 'read', 'wait']],
-    ['elab_debug', debugAction, ['open', 'control', 'inspect', 'breakpoint', 'wait', 'close']],
+    ['elab_run', runAction, ['build', 'triple', 'loop', 'step', 'preview', 'cancel', 'runs', 'prune']],
+    ['elab_serial', serialAction, ['monitor', 'write', 'decode', 'decoded', 'stats']],
+    ['elab_debug', debugAction, ['open', 'control', 'breakpoint', 'wait', 'close']],
     ['elab_frame', frameAction, ['list', 'get', 'preview', 'save', 'delete', 'encode', 'templates', 'import']],
     ['elab_frame_learn', frameLearnAction, ['learn', 'verify', 'auto', 'codegen']],
-    ['elab_pkg', pkgAction, ['status', 'search', 'install', 'activate', 'remove', 'update', 'verify', 'adapt']],
+    ['elab_pkg', pkgAction, ['status', 'search', 'install', 'activate', 'remove', 'update', 'verify']],
     ['elab_modbus', modbusAction, ['meta', 'status', 'open', 'close', 'read', 'write', 'start', 'stop', 'transactions', 'map']],
   ]
   const stub = {
@@ -171,4 +172,29 @@ test('门面：契约里的 action 枚举与实现分支一致（枚举里的都
       assert.notEqual(res?.code, 'bad-action', `${name} action=${action} 没有实现分支`)
     }
   }
+})
+
+test('调用类别：门面的只读 action 覆写成 read（不影响写门控）', () => {
+  assert.equal(callKind(TOOL_CONTRACTS.elab_frame, { action: 'list' }), 'read')
+  assert.equal(callKind(TOOL_CONTRACTS.elab_frame, { action: 'save' }), 'edit')
+  assert.equal(callKind(TOOL_CONTRACTS.elab_pkg, { action: 'verify' }), 'read')
+  assert.equal(callKind(TOOL_CONTRACTS.elab_run, { action: 'runs' }), 'read')
+  assert.equal(callKind(TOOL_CONTRACTS.elab_run, { action: 'prune' }), 'execute')
+  assert.equal(callKind(TOOL_CONTRACTS.elab_run, { action: 'build' }), 'execute')
+  assert.equal(callKind(TOOL_CONTRACTS.elab_status, {}), 'read')
+})
+
+test('elab_adapt：缺 path 回结构化错误；write 受 allowAgentWrite 门控', async () => {
+  const stub = { ensureHost: async () => ({ baseUrl: '' }), arbiter: {}, allowAgentWrite: () => false, warn: () => {} }
+  const missing = await adaptTool(stub, {})
+  assert.equal(missing.ok, false)
+  assert.equal(missing.code, 'missing-path')
+  const denied = await adaptTool(stub, { path: 'C:/work/demo', write: true })
+  assert.equal(denied.ok, false)
+  assert.equal(denied.code, 'agent-write-disabled')
+})
+
+test('elab_pkg 不再接受 adapt action（已独立成 elab_adapt）', async () => {
+  const res = await pkgAction({ ensureHost: async () => { throw new Error('no host') } }, 'adapt', { path: 'C:/x' })
+  assert.equal(res.code, 'bad-action')
 })

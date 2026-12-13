@@ -35,7 +35,7 @@ description: elab-Flow 的 agent 工具索引：按「我要做什么」快速�
 | DTR/RTS、复位下载 | — | — | `GET/POST /api/serial/control` |
 | 日志 panic 剖析 / 地址符号化 | — | — | `GET /api/serial/log-profiles`、`POST /api/serial/symbolize` |
 | GDB 调试会话 | `elab_debug action="open\|control\|inspect\|breakpoint\|wait\|close"` | `elab debug -p P --run|--verify` | `/api/debug/*` |
-| 接新工程 | `elab_pkg action="adapt"` | `elab adapt <path> --probe` → `--write` → `--verify` | `POST /api/adapt` |
+| 接新工程 | `elab_adapt` | `elab adapt <path> --probe` → `--write` → `--verify` | `POST /api/adapt` |
 | 芯片包 | `elab_pkg` | `elab pkg ...` | `GET /api/packs`、`POST /api/pkg/{...}` |
 | 工具链 provider | 无 | `elab provider ...` | 无（CLI 专用） |
 | 双槽 OTA / 注入 | — | `elab run -p P --steps tool:ota` | `POST /api/run`（`steps=tool:...`） |
@@ -144,7 +144,7 @@ description: elab-Flow 的 agent 工具索引：按「我要做什么」快速�
 | | `elab_debug_inspect` | `what`（stack/variables/registers/…） |
 | 帧协议 | `elab_frame` | `action`=list/get/preview/save/delete/encode/templates/import；`project,id,rev,profile,values,variant,length_value,hex,b64,template,new_id` |
 | | `elab_frame_learn` | `action`=learn/verify/auto/codegen；`capture,frames,hints,field_count,name,apply,write,overwrite` |
-| 工程/包 | `elab_pkg` | `action`=status/search/install/activate/remove/update/verify/adapt；`name,query,official,force,wait_s,path,write` |
+| 工程/包 | `elab_pkg` + `elab_adapt` | `elab_pkg` action=status/search/install/activate/remove/update/verify（name,query,official,force,wait_s）；`elab_adapt` 参数 path,write,name |
 | 协议总线 | `elab_modbus` | `action`=meta/status/open/close/read/write/start/stop/transactions/map；`project,port,baud,unit,timeout_ms,retries,fc,address,count,values,map,rev,confirm` |
 
 写操作（串口写 / 适配写盘 / 录制 / profile 落盘）受 `allowAgentWrite` 门控；
@@ -196,7 +196,7 @@ ${json_args:FILE#KEY}      从 JSON 产物展开 argv 元素
 - **先预览再上板**：任何 flash/debug 前先 `elab_run action="preview"` 或 `run --dry-run`。
 - **单飞**：同一会话最多 1 个 run；并发会 `human-busy`。
 - **串口独占**：监视占用时 flash/debug 会 `serial-busy`；先 `elab_serial(action="monitor", op="close")`。
-- **写权限**：`elab_serial(action="write")` / `elab_serial_capture` / `elab_pkg(action="adapt", write=true)` 需 `allowAgentWrite`，被拒就转告用户，不要绕。
+- **写权限**：`elab_serial(action="write")` / `elab_serial_capture` / `elab_adapt(write=true)` 需 `allowAgentWrite`，被拒就转告用户，不要绕。
 - **监视租约**：默认 120s，用完及时 close，避免挡住后续闭环。
 - **步骤可用性**：看卡片 `steps[].kind`；`unavailable` 带着 `reason`，不要回退拼命令。
 - **provider 缺步骤**：直接报错；`elab provider list` 查 installed/steps。

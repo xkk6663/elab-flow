@@ -91,7 +91,7 @@ async function debugControl(
   return { ok: true, ...r }
 }
 
-/** 只读 inspect：session/stack/variables/registers/breakpoints/memory/disasm/evaluate。 */
+/** 只读 inspect：session/stack/variables/registers/breakpoints/memory/disasm/evaluate/源码/外设/RTOS/监视表。 */
 export async function debugInspect(
   deps: ToolsDeps,
   args: {
@@ -105,6 +105,10 @@ export async function debugInspect(
     addr?: string
     count?: number
     expr?: string
+    file?: string
+    start?: number
+    path?: string
+    read?: boolean
   },
 ): Promise<unknown> {
   const q = (kv: Record<string, string | number | undefined>): string => {
@@ -138,11 +142,26 @@ export async function debugInspect(
         body: JSON.stringify({ expr: args.expr, ...(args.frame !== undefined ? { frame: args.frame } : {}) }),
       })
     }
+    case 'source': {
+      if (args.file === undefined || args.file === '') {
+        throw new Error('source 需要 file（相对 plan.source_dir 的路径，如 Core/Src/main.c）')
+      }
+      const start = Math.max(1, Math.round(args.start ?? 1))
+      const count = Math.min(400, Math.max(1, Math.round(args.count ?? 120)))
+      return cockpit(deps, `/api/debug/source${q({ file: args.file, start, count })}`)
+    }
+    case 'peripherals':
+      // read=true 才会读寄存器现值（会多发一轮 MI 命令）；缺省只列外设树
+      return cockpit(deps, `/api/debug/peripherals${q({ path: args.path, read: args.read === true ? 1 : undefined })}`)
+    case 'rtos':
+      return cockpit(deps, '/api/debug/rtos')
+    case 'watch':
+      return cockpit(deps, '/api/debug/watch')
     default:
       return {
         ok: false,
         code: 'bad-inspect',
-        note: 'what 必须是 session/stack/variables/registers/breakpoints/memory/disasm/evaluate',
+        note: 'what 必须是 session/stack/variables/registers/breakpoints/memory/disasm/evaluate/source/peripherals/rtos/watch',
       }
   }
 }
@@ -198,7 +217,10 @@ async function debugClose(deps: ToolsDeps, args: { resume?: boolean }): Promise<
 
 /**
  * `elab_debug` 门面的动作分发。
- * 子动作：control/breakpoint 用 `op`，inspect 用 `what`。
+ * 子动作：control/breakpoint 用 `op`。
+ *
+ * ★ 只读视图**不在这里**：统一走细粒度 `elab_debug_inspect`（一份实现，
+ *   避免 "action=inspect" 与独立工具两套入口的枚举漂移）。
  */
 export async function debugAction(
   deps: ToolsDeps,
@@ -209,18 +231,9 @@ export async function debugAction(
     load?: boolean
     lease_s?: number
     op?: string
-    what?: string
     addr?: string
     confirm?: boolean
     wait_s?: number
-    frame?: number
-    scope?: string
-    var?: string
-    thread?: number
-    group?: string
-    format?: string
-    count?: number
-    expr?: string
     id?: string
     kind?: string
     location?: string
@@ -251,19 +264,6 @@ export async function debugAction(
         ...(args.confirm !== undefined ? { confirm: args.confirm } : {}),
         ...(args.wait_s !== undefined ? { wait_s: args.wait_s } : {}),
       })
-    case 'inspect':
-      return debugInspect(deps, {
-        ...(args.what !== undefined ? { what: args.what } : {}),
-        ...(args.frame !== undefined ? { frame: args.frame } : {}),
-        ...(args.scope !== undefined ? { scope: args.scope as 'locals' | 'args' | 'children' } : {}),
-        ...(args.var !== undefined ? { var: args.var } : {}),
-        ...(args.thread !== undefined ? { thread: args.thread } : {}),
-        ...(args.group !== undefined ? { group: args.group } : {}),
-        ...(args.format !== undefined ? { format: args.format as 'natural' | 'hex' } : {}),
-        ...(args.addr !== undefined ? { addr: args.addr } : {}),
-        ...(args.count !== undefined ? { count: args.count } : {}),
-        ...(args.expr !== undefined ? { expr: args.expr } : {}),
-      })
     case 'breakpoint':
       return debugBreakpoint(deps, {
         ...(args.op !== undefined ? { op: args.op } : {}),
@@ -290,7 +290,7 @@ export async function debugAction(
       return {
         ok: false,
         code: 'bad-action',
-        note: `action 必须是 open/control/inspect/breakpoint/wait/close：${action}`,
+        note: `action 必须是 open/control/breakpoint/wait/close：${action}；只读视图用 elab_debug_inspect`,
       }
   }
 }

@@ -45,6 +45,8 @@ import {
   captureText,
   hexDump,
   hexDumpRows,
+  LINK_TEXT,
+  linkReasonOf,
   parseAnsi,
   parseSendHistory,
   pushSendHistory,
@@ -247,6 +249,12 @@ function AnsiLine({ text, query }: { text: string; query: string }) {
     </>
   );
 }
+
+// ── 会话断开态（P2-6）：断开 ≠ 空白，而是"只读历史 + 一句为什么" ──────────
+// ★ 原因码/文案/判定**都在 `@elab/cockpit-ui-core/src/serial-link.ts`**：
+//   插件面板用同一份，改一处即两侧同步（原先两边各写一遍，改漏就对不上）。
+export type { LinkReason } from "@elab/cockpit-ui-core";
+export { LINK_TEXT, linkReasonOf } from "@elab/cockpit-ui-core";
 
 export function SerialWorkspace({ stream, caps, project, running }: SerialWorkspaceProps) {
   const [view, setView] = useState<ViewId>("lines");
@@ -1248,6 +1256,8 @@ export function SerialWorkspace({ stream, caps, project, running }: SerialWorksp
   // M2 连接态 / 速率（服务端算，这里只渲染）
   const st = stream.snap?.stats;
   const connState = stream.snap?.state ?? (stream.active ? "live" : "closed");
+  // 断开原因码（P2-6）：会话结束后仍保留历史，只把"发送"关掉，并把原因说准。
+  const link = linkReasonOf(stream.snap, stream.active === true);
   const fmtBps = (v: number) => (v >= 1024
     ? `${(v / 1024).toFixed(1)} KiB/s`
     : `${v.toFixed(0)} B/s`);
@@ -1699,6 +1709,14 @@ export function SerialWorkspace({ stream, caps, project, running }: SerialWorksp
           监视已中断：{stream.error}（服务端已释放串口）
         </div>
       ) : null}
+      {link !== null && filtered.length > 0 && connState !== "reconnecting"
+        && connState !== "suspended" ? (
+        <div className={s.info} role="status">
+          {`已断开 · 只读历史 —— ${LINK_TEXT[link]}；保留 ${filtered.length} 行`}
+          {filtered.length > 0 ? `（最后一行 ${filtered[filtered.length - 1].t}）` : ""}
+          {"，点「打开监视」继续。"}
+        </div>
+      ) : null}
       {stream.paused ? (
         <div className={s.info}>已暂停入环 —— 服务端仍在读口；点「继续」恢复。</div>
       ) : null}
@@ -2010,15 +2028,17 @@ export function SerialWorkspace({ stream, caps, project, running }: SerialWorksp
             placeholder={
               running
                 ? "有 run 在跑：串口与 run 互斥（约束 N5），等它结束"
-                : sendFormat === "hex"
-                  ? "输入十六进制，如 01 A0 FF"
-                  : sendFormat === "auto"
-                    ? "输入任意内容：自动识别 HEX/文本（↑/↓ 调取历史，含格式）"
-                    : "输入一行并按回车发送到设备"
+                : link !== null
+                  ? `会话已断开（${LINK_TEXT[link]}）：历史只读，点「打开监视」继续`
+                  : sendFormat === "hex"
+                    ? "输入十六进制，如 01 A0 FF"
+                    : sendFormat === "auto"
+                      ? "输入任意内容：自动识别 HEX/文本（↑/↓ 调取历史，含格式）"
+                      : "输入一行并按回车发送到设备"
             }
             aria-label="串口发送内容"
             value={draft}
-            disabled={running}
+            disabled={running || link !== null}
             onKeyDown={onDraftKey}
             onChange={(e) => {
               setDraft(e.currentTarget.value);

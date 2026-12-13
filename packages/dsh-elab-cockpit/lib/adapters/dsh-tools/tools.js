@@ -5,9 +5,12 @@
  *  - 原来 27 个工具一次性全注册，27 份 schema 常驻 agent 上下文；而且**两头都失衡**：
  *    过度平铺（serial_read/decoded/decode/wait 语义重叠，agent 得自己猜），
  *    过度聚合（elab_frame_profile 一个工具背 12 个动作）。
- *  - 现在是**混合门面**：6 个门面（run / serial / debug / frame / frame_learn / pkg）
+ *  - 现在是**混合门面**：7 个门面（run / serial / debug / frame / frame_learn / pkg / modbus）
+ *    + 1 个单动作工具（adapt）
  *    + 8 个细粒度高频入口（status / guide / log / serial_read / serial_wait /
- *    serial_capture / serial_widget / debug_inspect）= 14 个注册工具。
+ *    serial_capture / serial_widget / debug_inspect）= 16 个注册工具。
+ *    ★ 工具数量以 `Object.keys(TOOL_CONTRACTS).length` 为准（有守卫测试断言），
+ *      本注释与 README 只是导语，不再作为计数事实源。
  *  - 意图树（group → action + 同义词 + 前置条件）在 domain/tools.ts，
  *    `elab_guide` 按 topic 取用 —— agent 找工具的路径从「猜名字」变成「选意图」。
  *
@@ -19,14 +22,14 @@
  *  - 串口写 / 适配写盘受 `allowAgentWrite` 门控（默认关，§6.2 规则 6）。
  *  - 工具契约（name/description/parameters）属 **domain**，本文件只提供执行。
  */
-import { TOOL_CONTRACTS } from "../../domain/tools.js";
+import { TOOL_CONTRACTS, callKind } from "../../domain/tools.js";
 import { debugAction, debugInspect } from "./debug-ops.js";
 import { frameAction, frameLearnAction } from "./frame-ops.js";
 import { AGENT_USAGE, agentGuidePayload } from "./guide.js";
 import { legacyToolDefinitions } from "./legacy.js";
 import { modbusAction } from "./modbus-ops.js";
 import { statusSnapshot } from "./overview-ops.js";
-import { pkgAction } from "./pkg-ops.js";
+import { adaptTool, pkgAction } from "./pkg-ops.js";
 import { jsonOutput, makeTool } from "./runtime.js";
 import { logTail, runAction } from "./run-ops.js";
 import { serialAction, serialCapture, serialRead, serialWait, serialWidget } from "./serial-ops.js";
@@ -47,6 +50,7 @@ const IMPLS = {
     elab_frame: async (deps, args) => frameAction(deps, String(args?.action ?? ''), args ?? {}),
     elab_frame_learn: async (deps, args) => frameLearnAction(deps, String(args?.action ?? ''), args ?? {}),
     elab_pkg: async (deps, args) => pkgAction(deps, String(args?.action ?? ''), args ?? {}),
+    elab_adapt: async (deps, args) => adaptTool(deps, args ?? {}),
     elab_modbus: async (deps, args) => modbusAction(deps, String(args?.action ?? ''), args ?? {}),
 };
 /** 面板卡片标题（presentCall；门面标题带动作，agent/用户都看得懂在做什么）。 */
@@ -64,7 +68,8 @@ const TITLES = {
     elab_debug_inspect: 'elab 读调试数据',
     elab_frame: 'elab 帧协议 profile',
     elab_frame_learn: 'elab 协议自学习',
-    elab_pkg: 'elab 芯片包与工程接入',
+    elab_pkg: 'elab 芯片包',
+    elab_adapt: 'elab 工程接入',
     elab_modbus: 'elab Modbus RTU 主站',
 };
 /** 门面卡片标题：带上 action（用户看得到「这次到底调了哪个动作」）。 */
@@ -105,7 +110,7 @@ export function registerElabTools(register, deps, mode = 'facade') {
             output: jsonOutput,
             presentCall: (args) => ({
                 card: 'generic',
-                kind: contract.kind,
+                kind: callKind(contract, args),
                 title: titleFor(contract, args),
             }),
             async execute(args) {

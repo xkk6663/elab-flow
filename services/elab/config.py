@@ -19,28 +19,32 @@ import sys
 from pathlib import Path
 
 from . import _yaml
+from .errors import ElabError                  # noqa: F401  (兼容导出：config.ElabError)
+from .paths import to_fwd, to_os_path          # noqa: F401  (兼容导出：config.to_fwd)
 
 _VAR_RE = re.compile(r"\$\{([^}]+)\}")
-
-
-class ElabError(RuntimeError):
-    """elab 的可预期错误（用户可修复），CLI 捕获后打印为 human 消息。"""
-
-
-def to_fwd(p) -> str:
-    """统一为正斜杠字符串（cmake 参数用）。"""
-    s = str(p)
-    return s.replace("\\", "/")
-
-
-def to_os_path(p) -> str:
-    """转为当前系统原生的路径字符串（PATH 用）。"""
-    return os.path.normpath(str(p))
 
 
 def _env_path(name: str) -> str:
     """读路径类环境变量覆盖：空 / 全空白视为未设置（回退 yaml 事实源）。"""
     return (os.environ.get(name) or "").strip()
+
+
+def _pkg():
+    """配置层对数据层的**唯一**入口（受控倒置，架构审查 P2-a）。
+
+    为什么允许这一处倒置：``cfg.packs`` / ``cfg.chips`` / ``cfg.active_pack``
+    有 90+ 调用点、20+ 处 ``Config()`` 构造（server 热重载、CLI、adapt、tests），
+    把芯片目录整体搬进 ``pkg.catalog`` 的回归面远大于"少一条延迟边"的收益。
+    折中是三条硬约束：
+
+      1. 整份模块只允许出现这一个 ``from . import pkg``（由
+         ``tests/test_kernel_layers.py`` 钉住，防止各处又长出新的倒置）；
+      2. 必须**函数内**导入——``pkg`` 顶层 import 了本模块，放模块顶部即硬环；
+      3. 只转发调用，不复制任何包发现 / 启用逻辑（唯一实现在 ``elab.pkg``）。
+    """
+    from . import pkg
+    return pkg
 
 
 class Config:
@@ -81,22 +85,19 @@ class Config:
     @property
     def pack_roots(self) -> list[Path]:
         """适配包搜索根（见 ``elab.pkg.pack_roots``）。"""
-        from . import pkg
-        return pkg.pack_roots(self)
+        return _pkg().pack_roots(self)
 
     @property
     def packs(self) -> dict[str, dict]:
         """已发现的适配包 ``{name: record}``（不校验、不安装）。"""
         if self._packs is None:
-            from . import pkg
-            self._packs = pkg.discover(self)
+            self._packs = _pkg().discover(self)
         return self._packs
 
     @property
     def active_pack(self) -> dict | None:
         """当前启用的适配包（``packs/installed/active.json``；一次只启用一套）。"""
-        from . import pkg
-        return pkg.active_pack(self, self.packs)
+        return _pkg().active_pack(self, self.packs)
 
     def _load_chips(self, records: list[dict]) -> dict:
         """从给定包记录加载 ``{ref|id: chip}``（含跨包重复校验）。
@@ -427,7 +428,11 @@ class Host:
 
     @property
     def openocd_esp32(self) -> str:
-        """ESP-IDF 自带 OpenOCD（与 ARM 那份是两套脚本，不能混用）。"""
+        """ESP-IDF 自带 OpenOCD（与 ARM 那份是两套脚本，不能混用）。
+
+        ★ 业务代码请改用 ``elab.toolbinding.openocd(host, chip)``：用哪套由**包声明**
+          （``debug.tools.openocd``）决定；本属性只作为 Host 的原始取值保留。
+        """
         return (_env_path("ELAB_OPENOCD_ESP32")
                 or ((self.data.get("tools") or {}).get("openocd_esp32") or {}).get("path", ""))
 
@@ -439,6 +444,24 @@ class Host:
     @property
     def probes(self) -> dict:
         return (self.data.get("probes") or {}).get("list") or {}
+
+    def tool(self, name: str) -> dict:
+        """按名字取任意主机工具（``tools.<name>``，含环境变量覆盖）。
+
+        ★ 给"包声明工具键"用（架构审查 P1-b）：内核不该知道 ``openocd_esp32``
+          这类厂商名，只该知道"芯片包说用哪个 tools 键"。环境覆盖规则与既有
+          属性一致：``ELAB_<NAME>`` → ``path``，``ELAB_<NAME>_SCRIPTS`` → ``scripts``。
+        """
+        spec = (self.data.get("tools") or {}).get(name)
+        if not isinstance(spec, dict):
+            return {}
+        out = dict(spec)
+        key = str(name).upper().replace("-", "_")
+        if _env_path(f"ELAB_{key}"):
+            out["path"] = _env_path(f"ELAB_{key}")
+        if _env_path(f"ELAB_{key}_SCRIPTS"):
+            out["scripts"] = _env_path(f"ELAB_{key}_SCRIPTS")
+        return out
 
     @property
     def default_probe(self) -> str:

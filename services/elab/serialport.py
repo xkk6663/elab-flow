@@ -58,10 +58,26 @@ class Port:
     device: str      # r"\Device\USBSER001"（ctypes 后端才有；pyserial 后端留空）
     kind: str        # usb | bluetooth | other
     desc: str = ""
+    #: USB 物理身份（P1-4）：用来区分「同一根线」与「另一块板插到了同一个 COM」。
+    #: 三个都可能为 None —— 国产 CH340 常不报序列号，ctypes 后端只认得 vid/pid。
+    vid: int | None = None
+    pid: int | None = None
+    serial_number: str = ""
+    hwid: str = ""
 
     def __str__(self) -> str:
         d = f"  {self.desc}" if self.desc else (f"  {self.device}" if self.device else "")
         return f"{self.name} [{self.kind}]{d}"
+
+    def identity(self) -> dict:
+        """可直接写进 ``projects/*.yaml: serial.expect`` 的形状。"""
+        out: dict = {}
+        if self.vid is not None and self.pid is not None:
+            out["vid"] = f"{self.vid:04x}"
+            out["pid"] = f"{self.pid:04x}"
+        if self.serial_number:
+            out["sn"] = self.serial_number
+        return out
 
 
 # ── L0：pyserial（惰性加载，缓存结果）─────────────────────────────
@@ -199,7 +215,12 @@ def list_ports() -> tuple[list[Port], str]:
                     kind = "other"
                 prev = dedup.get(p.device)
                 if prev is None or _kind_rank(kind) < _kind_rank(prev.kind):
-                    dedup[p.device] = Port(name=p.device, device=dev, kind=kind, desc=desc)
+                    dedup[p.device] = Port(
+                        name=p.device, device=dev, kind=kind, desc=desc,
+                        vid=getattr(p, "vid", None), pid=getattr(p, "pid", None),
+                        serial_number=str(getattr(p, "serial_number", "") or ""),
+                        hwid=str(getattr(p, "hwid", "") or ""),
+                    )
             return sorted(dedup.values(), key=lambda p: _com_sort(p.name)), "pyserial"
         except Exception:
             pass                    # pyserial 坏了 → 退到 ctypes
@@ -532,6 +553,162 @@ def _instance_id_for_com(com: str) -> str:
     finally:
         winreg.CloseKey(bus)
     return ""
+
+
+def _usb_node_for_com(com: str) -> dict:
+    """注册表里该 COM 的 USB 节点：``{vid, pid, instance_id, mi, serial}``。
+
+    共享 ``_instance_id_for_com`` 的遍历口径（``Enum\\USB\\<vidpid>\\<inst>`` 下的
+    ``Device Parameters\\PortName``），但**多带出 vid/pid** —— 这是 P1-4 的判据来源。
+
+    ★ 第三段 instance 在复合设备上是 ``6&1a2b3c4d&0&1``（不是序列号），
+      所以只有形如纯字母数字、且不像复合路径时才当序列号用。
+    """
+    env, _e = _win32()
+    if env is None:
+        return {}
+    _ctypes, _wintypes, _k32, winreg = env
+    want = str(com or "").upper()
+    if not want:
+        return {}
+    try:
+        bus = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                             r"SYSTEM\CurrentControlSet\Enum\USB")
+    except OSError:
+        return {}
+    try:
+        i = 0
+        while True:
+            try:
+                vidpid = winreg.EnumKey(bus, i)
+            except OSError:
+                break
+            i += 1
+            mm = re.match(r"VID_([0-9A-Fa-f]{4})&PID_([0-9A-Fa-f]{4})", str(vidpid))
+            if not mm:
+                continue
+            try:
+                vk = winreg.OpenKey(bus, vidpid)
+            except OSError:
+                continue
+            try:
+                j = 0
+                while True:
+                    try:
+                        inst = winreg.EnumKey(vk, j)
+                    except OSError:
+                        break
+                    j += 1
+                    try:
+                        dk = winreg.OpenKey(vk, inst + r"\Device Parameters")
+                    except OSError:
+                        continue
+                    try:
+                        pn, _t = winreg.QueryValueEx(dk, "PortName")
+                    except OSError:
+                        continue
+                    finally:
+                        winreg.CloseKey(dk)
+                    if str(pn).upper() != want:
+                        continue
+                    inst_s = str(inst)
+                    mi = None
+                    mi_m = re.search(r"&MI_([0-9A-Fa-f]{2})", inst_s)
+                    if mi_m:
+                        mi = int(mi_m.group(1), 16)
+                    sn = ""
+                    if not mi_m and not re.match(r"^\d+&", inst_s):
+                        sn = inst_s
+                    return {"vid": int(mm.group(1), 16), "pid": int(mm.group(2), 16),
+                            "instance_id": rf"USB\{vidpid}\{inst_s}",
+                            "mi": mi, "serial": sn}
+            finally:
+                winreg.CloseKey(vk)
+    finally:
+        winreg.CloseKey(bus)
+    return {}
+
+
+def usb_identity(com: str) -> dict:
+    """该串口的 USB 身份：``{vid, pid, sn, instance_id, source}``；拿不到返回 ``{}``。
+
+    优先 pyserial（它有完整 ``vid/pid/serial_number``），退到注册表节点
+    （只有 vid/pid，序列号多半拿不到 —— **拿不到就留空，不编**）。
+    """
+    name = str(com or "").strip()
+    if not name:
+        return {}
+    ports, _backend = list_ports()
+    for p in ports:
+        if p.name.upper() != name.upper():
+            continue
+        if p.vid is not None and p.pid is not None:
+            out = {"vid": int(p.vid), "pid": int(p.pid), "sn": p.serial_number or "",
+                   "instance_id": p.hwid or "", "source": "pyserial"}
+            return out
+        break
+    node = _usb_node_for_com(name)
+    if node:
+        return {"vid": node.get("vid"), "pid": node.get("pid"),
+                "sn": node.get("serial") or "", "mi": node.get("mi"),
+                "instance_id": node.get("instance_id", ""), "source": "registry"}
+    return {}
+
+
+def identity_status(expect: dict, actual: dict) -> tuple[str, str]:
+    """把「工程期望的串口身份」与「当前实际身份」比成三态。
+
+    - ``ok``       —— 五项里凡是双方都有的，全部相等；
+    - ``mismatch`` —— 有一项双方都有且不等（**这是要拒跑的**：插错板了）；
+    - ``unknown``  —— 期望有、实际拿不到（设备没插 / 后端不支持 / 适配器不报序列号）。
+
+    ★ 为什么「实际缺项」不判 mismatch：CH340 这类适配器根本不报序列号，
+      判错会把正常开发全堵死；判 unknown 才是诚实（面板提示"无法核验"）。
+    """
+    exp = expect or {}
+    act = actual or {}
+    if not exp:
+        return "unconfigured", "工程未声明 serial.expect（不校验身份）"
+    if not act:
+        return "unknown", "拿不到该串口的 USB 身份（设备可能未插或后端不支持）"
+
+    def _hex(v):
+        """``"0483"`` / ``"0x483"`` / ``0x483`` 统一成 int（**int 不能先转字符串再按 hex 解析**）。"""
+        if isinstance(v, int):
+            return v
+        try:
+            return int(str(v).strip(), 16)
+        except (TypeError, ValueError):
+            return None
+
+    checked, unknown = [], []
+    for key, label in (("vid", "VID"), ("pid", "PID")):
+        want = _hex(exp.get(key)) if exp.get(key) not in (None, "") else None
+        if want is None:
+            continue
+        got = act.get(key)
+        if got is None:
+            unknown.append(label)
+        elif int(got) != want:
+            return "mismatch", f"{label} 期望 {want:04x}，实际 {int(got):04x}"
+        else:
+            checked.append(label)
+
+    want_sn = str(exp.get("sn") or "").strip()
+    if want_sn:
+        got_sn = str(act.get("sn") or "").strip()
+        if not got_sn:
+            unknown.append("SN")
+        elif got_sn != want_sn:
+            return "mismatch", f"SN 期望 {want_sn}，实际 {got_sn}"
+        else:
+            checked.append("SN")
+
+    if not checked:
+        return "unknown", "期望的身份项一项都没能核验（" + "、".join(unknown or ["?"]) + "）"
+    if unknown:
+        return "ok", "已核验 " + "、".join(checked) + "；无法核验 " + "、".join(unknown)
+    return "ok", "已核验 " + "、".join(checked)
 
 
 def restart_device(com: str, *, log=print) -> tuple[bool, str]:

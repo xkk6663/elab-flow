@@ -198,6 +198,71 @@ async function runCancel(deps: ToolsDeps, args: { run?: string; reason?: string 
 }
 
 /**
+ * 历史 run 列表（/api/runs）：按 mtime 倒序，只回摘要字段，不塞事件流。
+ *
+ * `active` 是内核的活动 run 视图（不扫盘），与列表同一次请求带回；
+ * 列表截断到 `limit`（默认 20，上限 200），`total` 给全量条数便于判断是否还有更多。
+ */
+async function runList(deps: ToolsDeps, args: { limit?: number }) {
+  const limit = Math.min(200, Math.max(1, Math.round(args.limit ?? 20)))
+  const data = await cockpit<{
+    runs?: Array<Record<string, unknown>>
+    active?: Array<Record<string, unknown>>
+  }>(deps, '/api/runs')
+  const runs = data.runs ?? []
+  const brief = runs.slice(0, limit).map((r) => ({
+    run: String(r.run ?? ''),
+    project: String(r.project ?? ''),
+    status: String(r.status ?? ''),
+    started_at: r.started_at ?? null,
+    steps: Array.isArray(r.steps) ? r.steps : [],
+    last_seq: r.last_seq ?? 0,
+    state_bytes: r.state_bytes ?? 0,
+  }))
+  return {
+    ok: true,
+    total: runs.length,
+    active: data.active ?? [],
+    runs: brief,
+    ...(runs.length > brief.length ? { truncated: true } : {}),
+  }
+}
+
+/**
+ * 清理历史 run 产物（POST /api/runs/prune）。
+ *
+ * **agent 侧默认 dry_run=true**：只盘点不落手；确实要删必须显式 `dry_run=false`。
+ * 内核保证 running 的 run 永不删，只删 r-* 的四类后缀文件。
+ */
+async function runPrune(
+  deps: ToolsDeps,
+  args: { keep?: number; days?: number; dry_run?: boolean },
+) {
+  const body: Record<string, unknown> = { dry_run: args.dry_run !== false }
+  if (typeof args.keep === 'number') body.keep = Math.max(0, Math.round(args.keep))
+  if (typeof args.days === 'number') body.days = Math.max(0, args.days)
+  const r = await cockpit<Record<string, unknown>>(deps, '/api/runs/prune', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  // ★ 内核的 removed 是**逐文件**清单（每条 run 含 3–4 个绝对路径）：
+  //   94 条历史时一次就是上百行路径，直接把 agent 的上下文吃掉。
+  //   工具面只回"删了几条 / 释放多少 / 前几条 id"，明细留在 CLI（`elab runs prune -v`）。
+  const removedList = Array.isArray(r.removed) ? (r.removed as Array<Record<string, unknown>>) : []
+  return {
+    ok: true,
+    dry_run: r.dry_run !== false,
+    freed_bytes: r.freed_bytes ?? 0,
+    kept: r.kept ?? 0,
+    removed: removedList.length,
+    removed_ids: removedList.slice(0, 5).map((x) => String(x.run ?? '')).filter(Boolean),
+    ...(removedList.length > 5 ? { removed_ids_truncated: true } : {}),
+    ...(r.dry_run === false ? {} : { note: '这是盘点结果（dry_run）；确要删除请再调 dry_run=false' }),
+  }
+}
+
+/**
  * `elab_run` 门面的动作分发。
  *
  * action 枚举在 domain/tools.ts（契约层），这里只管执行；
@@ -213,6 +278,10 @@ export async function runAction(
     jobs?: number
     run?: string
     reason?: string
+    limit?: number
+    keep?: number
+    days?: number
+    dry_run?: boolean
   },
 ): Promise<unknown> {
   switch (action) {
@@ -256,11 +325,19 @@ export async function runAction(
         ...(args.run !== undefined ? { run: args.run } : {}),
         ...(args.reason !== undefined ? { reason: args.reason } : {}),
       })
+    case 'runs':
+      return runList(deps, { ...(args.limit !== undefined ? { limit: args.limit } : {}) })
+    case 'prune':
+      return runPrune(deps, {
+        ...(args.keep !== undefined ? { keep: args.keep } : {}),
+        ...(args.days !== undefined ? { days: args.days } : {}),
+        ...(args.dry_run !== undefined ? { dry_run: args.dry_run } : {}),
+      })
     default:
       return {
         ok: false,
         code: 'bad-action',
-        note: `action 必须是 build/triple/loop/step/preview/cancel：${action}`,
+        note: `action 必须是 build/triple/loop/step/preview/cancel/runs/prune：${action}`,
       }
   }
 }

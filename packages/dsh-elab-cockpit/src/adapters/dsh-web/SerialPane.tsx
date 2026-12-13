@@ -35,6 +35,8 @@ import {
   fmtValue,
   hexDump,
   hexDumpRows,
+  LINK_TEXT,
+  linkReasonOf,
   measure,
   nearestFrameIndex,
   parseAnsi,
@@ -50,7 +52,6 @@ import { AnsiTerminal, StreamTextDecoder } from './serial/ansiTerminal.ts'
 import type { TermLine } from './serial/ansiTerminal.ts'
 import type { SerialStream } from './serial/useSerialStream.ts'
 import type { TailLine } from './EvidenceTail.tsx'
-import { elabApi } from '../kernel-http/icd-client.ts'
 
 type ViewId = 'lines' | 'bytes' | 'terminal' | 'wave'
 type Dir = 'all' | 'rx' | 'tx'
@@ -413,6 +414,10 @@ function highlight(text: string, query: string, keyBase: string): ReactNode {
 function termText(line: TermLine): string {
   return line.map((sp) => sp.text).join('')
 }
+
+// ── 会话断开态（P2-6）：断开 ≠ 空白，而是"只读历史 + 一句为什么" ──────────
+// ★ 原因码/文案/判定都在 `@elab/cockpit-ui-core/src/serial-link.ts`（与 WebUI 同一份）。
+//   原先两边各写一遍 —— 那正是"改一处漏一处"的来源，已上移到共享层。
 
 export function SerialPane(props: SerialPaneProps): ReactNode {
   const { api, stream, decoders, project, running, port, baud, ports, writable, transport } = props
@@ -965,7 +970,7 @@ export function SerialPane(props: SerialPaneProps): ReactNode {
       setNotice(null)
       setXferBusy(true)
       try {
-        const r = await elabApi.serialXfer({
+        const r = await api.serialXfer({
           project, port, baud, file, name: file.name, proto: 'ymodem',
         })
         if (!r.ok) {
@@ -1120,6 +1125,8 @@ export function SerialPane(props: SerialPaneProps): ReactNode {
   const capActive = cap?.active === true
 
   const reachable = stream.active || running
+  // 断开原因码（P2-6）：会话结束不是"什么都没有"，而是"历史只读 + 一句为什么"。
+  const link = linkReasonOf(stream.snap, stream.active === true)
   // 周期/组件任务在跑时不交错手发（一个口只允许一个发送源）
   const sendDisabled = running || !writable || jobActive
 
@@ -1477,6 +1484,15 @@ export function SerialPane(props: SerialPaneProps): ReactNode {
             title="串口会话归属与租约：agent 开的会话到期自动关闭并释放给人工"
           >
             {`会话 ${openedBy === 'agent' ? 'agent' : '我'}${leaseLeft > 0 ? ` · 租约 ${leaseLeft}s` : ''}`}
+          </span>
+        ) : null}
+        {/* 断开徽章：不隐藏历史，也不假装还能发 —— 状态写在最显眼的一行里 */}
+        {link !== null && filtered.length > 0 ? (
+          <span
+            style={{ ...metaStyle, color: 'var(--elab-fg-muted)', borderLeft: '1px solid var(--elab-border)', paddingLeft: 8 }}
+            title={`${LINK_TEXT[link]} —— 历史保留 ${filtered.length} 行，可继续查看/复制；发送已关闭`}
+          >
+            {'已断开 · 只读历史'}
           </span>
         ) : null}
       </div>
@@ -1894,11 +1910,13 @@ export function SerialPane(props: SerialPaneProps): ReactNode {
             placeholder={
               running
                 ? '有 run 在跑：串口与 run 互斥（N5），等它结束'
-                : sendFormat === 'hex'
-                  ? '输入十六进制，如 01 A0 FF'
-                  : sendFormat === 'auto'
-                    ? '输入任意内容：自动识别 HEX/文本（↑/↓ 调取历史）'
-                    : '输入一行并按回车发送到设备'
+                : link !== null
+                  ? `会话已断开（${LINK_TEXT[link]}）：历史只读，点上方「▶ 打开监视」继续`
+                  : sendFormat === 'hex'
+                    ? '输入十六进制，如 01 A0 FF'
+                    : sendFormat === 'auto'
+                      ? '输入任意内容：自动识别 HEX/文本（↑/↓ 调取历史）'
+                      : '输入一行并按回车发送到设备'
             }
             aria-label="串口发送内容"
             style={{
@@ -2076,11 +2094,20 @@ export function SerialPane(props: SerialPaneProps): ReactNode {
             flex: '0 0 auto',
             padding: '5px 12px',
             fontSize: 'var(--elab-fs-xs)',
-            color: 'var(--elab-fg-faint)',
+            color: link !== null && filtered.length > 0
+              ? 'var(--elab-fg-muted)'
+              : 'var(--elab-fg-faint)',
             borderTop: '1px solid var(--elab-border)',
+            background: link !== null && filtered.length > 0
+              ? 'var(--elab-bg-raised)'
+              : 'transparent',
           }}
         >
-          {`监视未启动（${port || 'auto'}@${baud}）—— 点上方「▶ 打开监视」启动。`}
+          {link !== null && filtered.length > 0
+            ? `已断开 · 只读历史 —— ${LINK_TEXT[link]}；保留 ${filtered.length} 行` +
+              `${filtered.length > 0 ? `（最后一行 ${filtered[filtered.length - 1].t}）` : ''}` +
+              `，点上方「▶ 打开监视」继续。`
+            : `监视未启动（${port || 'auto'}@${baud}）—— 点上方「▶ 打开监视」启动。`}
         </div>
       ) : null}
     </div>

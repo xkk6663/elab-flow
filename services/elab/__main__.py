@@ -17,6 +17,7 @@ import argparse
 import json
 import os
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -30,6 +31,7 @@ from . import monitor as monitor_mod
 from . import pkg as pkg_mod
 from . import packimport as packimport_mod
 from . import lock as lock_mod
+from . import hardware_lease as lease_mod
 from . import provider as provider_mod
 from . import run as run_mod
 from . import serialconsole as serialconsole_mod
@@ -78,6 +80,18 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--deep", action="store_true", help="真跑 configure 取实际编译命令作证据")
     p.add_argument("--strict-lock", action="store_true", dest="strict_lock",
                    help="elab.lock.yaml 版本漂移升级为失败（默认只 warn）")
+
+    p = sub.add_parser("driver", help="USB 驱动三态（probe / install / offline）")
+    _add_common(p)
+    p.add_argument("action", nargs="?", default="probe",
+                   choices=("probe", "install", "offline"),
+                   help="probe=只看（默认）；install=装签名 inf；offline=从离线包装")
+    p.add_argument("--pair", help="只处理某一条，形如 1f3a:efe8")
+    p.add_argument("--pack", help="只处理某个适配包声明的驱动")
+    p.add_argument("--path", help="offline 用：驱动的离线包（zip 或目录）")
+    p.add_argument("--yes", action="store_true",
+                   help="install 必须显式确认（会改 Windows 驱动库，需要管理员）")
+    p.add_argument("--dry-run", action="store_true", help="只打印将执行的 argv")
 
     p = sub.add_parser("setup",
                        help="装完芯片包后的环境自检：缺什么、下一步装什么（只读）")
@@ -457,6 +471,8 @@ def _dispatch(args) -> int:
         return cmd_list(cfg, args)
     if args.cmd == "doctor":
         return cmd_doctor(cfg, args)
+    if args.cmd == "driver":
+        return cmd_driver(cfg, args)
     if args.cmd == "setup":
         return cmd_setup(cfg, args)
     if args.cmd == "build":
@@ -580,6 +596,112 @@ def cmd_doctor(cfg: Config, args) -> int:
         else:
             print(f"[elab] ✗ {len(rep.errors)} 项失败, {len(rep.warns)} 项告警")
     return 0 if rep.passed else 1
+
+
+# ── driver（USB 驱动三态，P0-3）────────────────────────────────────
+def cmd_driver(cfg: Config, args) -> int:
+    """probe 只读；install 会改 Windows 驱动库 —— 必须 `--yes`，且要管理员。
+
+    ★ 不做静默提权：拿不到管理员就明确告诉人"用管理员终端重跑"。
+      这条与 `serialport.restart_device` 的口径一致（拿不到权限就老实说）。
+    """
+    from . import drivers as drv_mod
+
+    specs = drv_mod.specs_from_cfg(cfg)
+    if args.pair:
+        want = str(args.pair).strip().lower().replace(":", "").replace("0x", "")
+        specs = [s for s in specs if s.pair.replace(":", "") == want]
+    if args.pack:
+        specs = [s for s in specs if s.pack == args.pack or s.pack.endswith("/" + args.pack)]
+    if not specs:
+        print("[elab] 没有匹配的驱动声明。适配包需在 pack.yaml 里写 drivers: 段。")
+        return 2
+
+    if args.action == "probe":
+        cached = None
+        try:
+            cached = drv_mod.pnp_table()
+        except drv_mod.PnpUnavailable:
+            cached = None
+        results = [drv_mod.probe(s, cached) for s in specs]
+        if args.json:
+            print(json.dumps(results, ensure_ascii=False, indent=2))
+        else:
+            icon = {"ok": "OK  ", "missing": "WARN", "wrong-binding": "FAIL",
+                    "unknown": "info"}
+            for r in results:
+                print(f"  [{icon.get(r['state'], '    ')}] {r['pair']:<10} "
+                      f"{r['label']}  ({r['pack']})")
+                print(f"         {r['hint']}")
+                for d in r.get("devices") or []:
+                    print(f"         - {d.get('name') or d.get('device_id')}: "
+                          f"service={d.get('service') or '(空)'} err={d.get('error_code')}")
+        worst = {r["state"] for r in results}
+        if "wrong-binding" in worst:
+            return 1
+        return 0
+
+    # install / offline
+    if not args.yes:
+        print("[elab] 拒绝：install 会写入 Windows 驱动库。确认后加 --yes 再执行。")
+        return 2
+    if args.action == "offline" and not args.path:
+        print("[elab] offline 需要 --path（驱动的 zip 或目录）。")
+        return 2
+    if args.action == "offline":
+        # 离线包导入目前只做"告诉人去哪装"，不做解压替换（避免与签名校验口径打架）。
+        print(f"[elab] 离线包：{args.path}")
+        print("[elab] 请在该目录用管理员终端执行：pnputil /add-driver <inf> /install")
+        return 0
+
+    rc = 0
+    try:
+        import ctypes
+        is_admin = bool(ctypes.windll.shell32.IsUserAnAdmin())  # type: ignore[attr-defined]
+    except Exception:                     # noqa: BLE001
+        is_admin = False
+    if not is_admin:
+        print("[elab] 需要管理员权限：请用「以管理员身份运行」的终端重跑本命令。")
+        print("[elab] （不做静默提权：由你决定何时给权限）")
+        return 2
+
+    try:
+        lease = lease_mod.acquire("human", "安装 USB 驱动", scope=args.pair or "全部")
+    except lease_mod.Busy as busy:
+        print(f"[elab] ✗ {busy}")
+        return 1
+    with lease:
+        for spec in specs:
+            inf = spec.inf
+            if not inf:
+                print(f"[elab] 跳过 {spec.pair}：包内未声明 install.inf")
+                rc = max(rc, 2)
+                continue
+            base = ""
+            try:
+                base = str((cfg.packs.get(spec.pack) or {}).get("dir") or "")
+            except Exception:             # noqa: BLE001
+                base = ""
+            from pathlib import Path as _P
+            inf_path = inf if _P(inf).is_absolute() or not base else str(_P(base) / inf)
+            argv = drv_mod.install_argv(inf_path)
+            print(f"[elab] {spec.pair} → {' '.join(argv)}")
+            if args.dry_run:
+                continue
+            proc = subprocess.run(argv, capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace")
+            ok, msg = drv_mod.explain_exit(proc.returncode, kind=spec.mode)
+            print(f"[elab]   rc={proc.returncode} {'✓' if ok else '✗'} {msg}")
+            if (proc.stdout or "").strip():
+                print("  " + (proc.stdout or "").strip().replace("\n", "\n  "))
+            if not ok:
+                rc = 1
+            else:
+                after = drv_mod.probe(spec)
+                print(f"[elab]   复检：{after['state']} — {after['hint']}")
+                if after["state"] != "ok":
+                    rc = max(rc, 1)
+    return rc
 
 
 # ── setup（装包后的环境自检）──────────────────────────────────────

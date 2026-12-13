@@ -316,12 +316,31 @@ export interface PlanStepPreview {
   };
 }
 
+/**
+ * 参数快照摘要（S1：只算不拦）。
+ *
+ * 口径唯一来源是内核 `services/elab/plandigest.py` —— 前端**只显示不复算**：
+ * 两边各算一遍必然漂移，而"确认的是哪份参数"只能有一个事实源。
+ */
+export interface PlanDigest {
+  /** 人读/日志用，形如 `sha256:1a2b3c4d5e6f7a8b` */
+  plan_digest: string;
+  /** 完整 64 位 sha256（需要强比对时用） */
+  hash: string;
+  /** 参与哈希的字段（扁平字符串，便于人看出"哪一项变了"） */
+  fields: Record<string, string>;
+  /** 规范化的 `key=value` 行（哈希的原文） */
+  lines: string[];
+}
+
 export interface PlanPreview {
   project: string;
   steps: string[];
   clean: boolean;
   jobs: number | null;
   plan: PlanStepPreview[];
+  /** 参数快照；本次预览没构造出 Plan（例如只跑 doctor）时为 null */
+  digest?: PlanDigest | null;
   warnings: string[];
 }
 

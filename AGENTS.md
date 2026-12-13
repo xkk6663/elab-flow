@@ -20,6 +20,7 @@
 | **数据层（市场）** | `market/index.json` | 零服务器社区市场索引（包内容留在作者仓库，索引只记 name/version/source/sha256/requires/license） |
 | **数据层（帧协议模板）** | `templates/frames/**` | 只读协议模板（telemetry/mavlink/modbus/dlt645）；导入时复制为工程 profile，**不是芯片包** |
 | **工具层** | `packages/dsh-elab-cockpit/**` | DSH 插件（开发工具整合器）：面板可视化、进程托管、`elab_*` agent 工具；源码在本仓。市场与 npm 都直接取自该子目录，无额外分发仓 |
+| **工具层（MCP）** | `services/elab_mcp/**` | 任务级 MCP 服务器（stdio JSON-RPC 薄客户端）：10 个意图级工具，只走 loopback HTTP ICD，**不 import 内核源码**；入口 `elab-mcp.cmd` / `python -m elab_mcp.server`，说明见 `docs/agent/MCP.md` |
 
 ## Agent 边界规则（硬）
 
@@ -34,6 +35,7 @@
    写进工具层 = 分层违规。
 3. **唯一合法缝隙是 loopback HTTP ICD**：工具层与内核之间不 import 源码、不共享文件；
    门禁测试在 `packages/dsh-elab-cockpit/test/boundary.test.mjs` 会拦。
+   `services/elab_mcp/**`（MCP 面）同样只走 HTTP，**不得 import `elab.*`**。
 4. 插件内的内核版本探测：`capabilities.meta` 缺失 = 内核过旧（面板会提示同步），不要在工具层为新业务字段写死兼容分支——先把内核同步了。
 5. **芯片知识只写适配包**：新增/修改厂商支持（芯片 YAML、`vendor_fingerprints`、
    平台坑位）一律落在 `packs/**`，**不得**写进 `services/elab/**` 或 `cockpit/**`；

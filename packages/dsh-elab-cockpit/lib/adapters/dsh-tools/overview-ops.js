@@ -11,6 +11,16 @@ export async function statusSnapshot(deps) {
     const current = deps.arbiter.current();
     const caps = await cockpit(deps, '/api/capabilities');
     const serial = caps.serial;
+    // 硬件台账（P0-1）：谁占着硬件、为什么、多久了 + 外部进程。
+    // 老内核没有这个端点 → 降级为 null + 一条警告，不阻断总览。
+    let hardware = null;
+    const warnings = [];
+    try {
+        hardware = await cockpit(deps, '/api/hardware');
+    }
+    catch (error) {
+        warnings.push(`硬件台账不可读（内核可能过旧）：${error instanceof Error ? error.message : String(error)}`);
+    }
     return {
         ok: true,
         projects: cards.map((c) => ({
@@ -20,6 +30,14 @@ export async function statusSnapshot(deps) {
             steps: c.steps ?? {},
         })),
         activeRun: current,
+        // 硬件台账：busy/activities/reasons + external（devown 探测的合作方进程）。
+        hardware: hardware === null ? null : {
+            busy: hardware.busy === true,
+            activities: Array.isArray(hardware.activities) ? hardware.activities : [],
+            reasons: Array.isArray(hardware.reasons) ? hardware.reasons : [],
+            external: Array.isArray(hardware.external) ? hardware.external : [],
+        },
+        ...(warnings.length > 0 ? { warnings } : {}),
         // 串口现状：端口候选 + 当前会话（含 opened_by / lease_remaining_s）——
         // agent 换口前先看这里，不用猜 / 也不用先 open 一次试错。
         serial: serial === undefined ? null : {

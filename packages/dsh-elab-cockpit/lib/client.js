@@ -419,6 +419,23 @@ function serializeSendHistory(items) {
   return JSON.stringify(items.slice(-SEND_HISTORY_MAX));
 }
 
+// ../cockpit-ui-core/src/serial-link.ts
+var LINK_TEXT = {
+  "lease-expired": "agent \u4F1A\u8BDD\u79DF\u7EA6\u5230\u671F\uFF0C\u5DF2\u81EA\u52A8\u91CA\u653E",
+  "port-lost": "\u8BBE\u5907\u6389\u7EBF\u6216\u4E32\u53E3\u4E22\u5931",
+  "run-preempted": "\u95ED\u73AF run \u9700\u8981\u72EC\u5360\u4E32\u53E3\uFF0C\u5DF2\u8BA9\u51FA",
+  closed: "\u4F1A\u8BDD\u5DF2\u5173\u95ED"
+};
+function linkReasonOf(snap, active) {
+  if (active) return null;
+  if (!snap) return null;
+  if (snap.state === "reconnecting") return "port-lost";
+  if (snap.state === "suspended") return "run-preempted";
+  if (snap.error === "lease_expired") return "lease-expired";
+  if (snap.error || snap.last_error) return "port-lost";
+  return "closed";
+}
+
 // ../cockpit-ui-core/src/wave.ts
 function autoRange(values) {
   let lo = Infinity;
@@ -551,7 +568,7 @@ function snapshotJson(input) {
 }
 
 // src/domain/envpack.ts
-var DEFAULT_KERNEL_VERSION = "4.0.0";
+var DEFAULT_KERNEL_VERSION = "4.2.0";
 
 // src/domain/kernel-meta.ts
 var current = null;
@@ -5215,7 +5232,7 @@ function SerialPane(props) {
       setNotice(null);
       setXferBusy(true);
       try {
-        const r = await elabApi.serialXfer({
+        const r = await api.serialXfer({
           project,
           port,
           baud,
@@ -5360,6 +5377,7 @@ function SerialPane(props) {
   const cap = stream.snap?.capture;
   const capActive = cap?.active === true;
   const reachable = stream.active || running;
+  const link = linkReasonOf(stream.snap, stream.active === true);
   const sendDisabled = running || !writable || jobActive;
   return /* @__PURE__ */ react_default.createElement("div", { style: { flex: "1 1 auto", minHeight: 0, minWidth: 0, display: "flex", flexDirection: "column" } }, /* @__PURE__ */ react_default.createElement(
     "div",
@@ -5692,6 +5710,14 @@ function SerialPane(props) {
         title: "\u4E32\u53E3\u4F1A\u8BDD\u5F52\u5C5E\u4E0E\u79DF\u7EA6\uFF1Aagent \u5F00\u7684\u4F1A\u8BDD\u5230\u671F\u81EA\u52A8\u5173\u95ED\u5E76\u91CA\u653E\u7ED9\u4EBA\u5DE5"
       },
       `\u4F1A\u8BDD ${openedBy === "agent" ? "agent" : "\u6211"}${leaseLeft > 0 ? ` \xB7 \u79DF\u7EA6 ${leaseLeft}s` : ""}`
+    ) : null,
+    link !== null && filtered.length > 0 ? /* @__PURE__ */ react_default.createElement(
+      "span",
+      {
+        style: { ...metaStyle, color: "var(--elab-fg-muted)", borderLeft: "1px solid var(--elab-border)", paddingLeft: 8 },
+        title: `${LINK_TEXT[link]} \u2014\u2014 \u5386\u53F2\u4FDD\u7559 ${filtered.length} \u884C\uFF0C\u53EF\u7EE7\u7EED\u67E5\u770B/\u590D\u5236\uFF1B\u53D1\u9001\u5DF2\u5173\u95ED`
+      },
+      "\u5DF2\u65AD\u5F00 \xB7 \u53EA\u8BFB\u5386\u53F2"
     ) : null
   ), replayErr !== null ? /* @__PURE__ */ react_default.createElement("div", { role: "alert", style: barWarn }, `\u56DE\u653E\u5931\u8D25\uFF1A${replayErr}`) : null, replayMode && replay !== null ? /* @__PURE__ */ react_default.createElement("div", { style: barInfo }, `\u56DE\u653E\u4E2D\uFF1A${replay.name} \u2014\u2014 ${replay.chunks.length} \u6279 / ${replay.bytes} B \xB7 ${replay.lines.length} \u884C\uFF08\u672C\u5730\u53EA\u8BFB\uFF0C\u4E0D\u5360\u4E32\u53E3\uFF09${replay.skipped > 0 ? ` \xB7 \u8DF3\u8FC7 ${replay.skipped} \u884C` : ""}`) : null, stream.snap?.state === "reconnecting" ? /* @__PURE__ */ react_default.createElement("div", { role: "status", style: barWarn }, `\u4E32\u53E3\u5DF2\u6389\u7EBF\uFF0C\u6B63\u5728\u81EA\u52A8\u91CD\u8FDE${stream.snap.down_s ? `\uFF08\u5DF2\u65AD\u5F00 ${stream.snap.down_s}s\uFF09` : ""}${stream.snap.last_error ? `\uFF1A${stream.snap.last_error}` : ""} \u2014\u2014 \u6062\u590D\u540E\u65E5\u5FD7\u81EA\u52A8\u7EED\u4E0A\u3002`) : null, stream.snap?.state === "suspended" ? /* @__PURE__ */ react_default.createElement("div", { role: "status", style: barInfo }, `\u76D1\u89C6\u5DF2\u4E3A\u95ED\u73AF\u8BA9\u51FA\u4E32\u53E3${stream.snap.suspend_reason ? `\uFF08${stream.snap.suspend_reason}\uFF09` : ""} \u2014\u2014 run \u7ED3\u675F\u81EA\u52A8\u6062\u590D\u3002`) : null, stream.error !== null ? /* @__PURE__ */ react_default.createElement("div", { role: "alert", style: barWarn }, `\u76D1\u89C6\u5DF2\u4E2D\u65AD\uFF1A${stream.error}\uFF08\u670D\u52A1\u7AEF\u5DF2\u91CA\u653E\u4E32\u53E3\uFF09`) : null, stream.paused ? /* @__PURE__ */ react_default.createElement("div", { style: barInfo }, "\u5DF2\u6682\u505C\u5165\u73AF \u2014\u2014 \u670D\u52A1\u7AEF\u4ECD\u5728\u8BFB\u53E3\uFF1B\u70B9\u300C\u7EE7\u7EED\u300D\u6062\u590D\u3002") : null, issuesOpen && stream.issues.length > 0 ? /* @__PURE__ */ react_default.createElement("div", { role: "region", "aria-label": "\u7ED3\u6784\u5316\u5F02\u5E38", style: { ...barInfo, maxHeight: "220px", overflowY: "auto" } }, stream.issues.slice().reverse().map((it) => /* @__PURE__ */ react_default.createElement("div", { key: it.seq, style: { marginBottom: "6px" } }, /* @__PURE__ */ react_default.createElement("div", null, /* @__PURE__ */ react_default.createElement("b", null, ISSUE_KIND_LABEL[it.kind] ?? it.kind), ` ${it.t}`, it.core ? ` \xB7 core ${it.core}` : "", it.reason ? ` \xB7 ${it.reason}` : "", it.after_reset ? " \xB7 \u590D\u4F4D\u540E" : "", it.kind !== "reset" && it.backtrace.length > 0 ? /* @__PURE__ */ react_default.createElement(
     "button",
@@ -5922,7 +5948,7 @@ function SerialPane(props) {
         },
         onKeyDown: onDraftKey,
         disabled: sendDisabled,
-        placeholder: running ? "\u6709 run \u5728\u8DD1\uFF1A\u4E32\u53E3\u4E0E run \u4E92\u65A5\uFF08N5\uFF09\uFF0C\u7B49\u5B83\u7ED3\u675F" : sendFormat === "hex" ? "\u8F93\u5165\u5341\u516D\u8FDB\u5236\uFF0C\u5982 01 A0 FF" : sendFormat === "auto" ? "\u8F93\u5165\u4EFB\u610F\u5185\u5BB9\uFF1A\u81EA\u52A8\u8BC6\u522B HEX/\u6587\u672C\uFF08\u2191/\u2193 \u8C03\u53D6\u5386\u53F2\uFF09" : "\u8F93\u5165\u4E00\u884C\u5E76\u6309\u56DE\u8F66\u53D1\u9001\u5230\u8BBE\u5907",
+        placeholder: running ? "\u6709 run \u5728\u8DD1\uFF1A\u4E32\u53E3\u4E0E run \u4E92\u65A5\uFF08N5\uFF09\uFF0C\u7B49\u5B83\u7ED3\u675F" : link !== null ? `\u4F1A\u8BDD\u5DF2\u65AD\u5F00\uFF08${LINK_TEXT[link]}\uFF09\uFF1A\u5386\u53F2\u53EA\u8BFB\uFF0C\u70B9\u4E0A\u65B9\u300C\u25B6 \u6253\u5F00\u76D1\u89C6\u300D\u7EE7\u7EED` : sendFormat === "hex" ? "\u8F93\u5165\u5341\u516D\u8FDB\u5236\uFF0C\u5982 01 A0 FF" : sendFormat === "auto" ? "\u8F93\u5165\u4EFB\u610F\u5185\u5BB9\uFF1A\u81EA\u52A8\u8BC6\u522B HEX/\u6587\u672C\uFF08\u2191/\u2193 \u8C03\u53D6\u5386\u53F2\uFF09" : "\u8F93\u5165\u4E00\u884C\u5E76\u6309\u56DE\u8F66\u53D1\u9001\u5230\u8BBE\u5907",
         "aria-label": "\u4E32\u53E3\u53D1\u9001\u5185\u5BB9",
         style: {
           flex: "1 1 auto",
@@ -6073,11 +6099,12 @@ function SerialPane(props) {
         flex: "0 0 auto",
         padding: "5px 12px",
         fontSize: "var(--elab-fs-xs)",
-        color: "var(--elab-fg-faint)",
-        borderTop: "1px solid var(--elab-border)"
+        color: link !== null && filtered.length > 0 ? "var(--elab-fg-muted)" : "var(--elab-fg-faint)",
+        borderTop: "1px solid var(--elab-border)",
+        background: link !== null && filtered.length > 0 ? "var(--elab-bg-raised)" : "transparent"
       }
     },
-    `\u76D1\u89C6\u672A\u542F\u52A8\uFF08${port || "auto"}@${baud}\uFF09\u2014\u2014 \u70B9\u4E0A\u65B9\u300C\u25B6 \u6253\u5F00\u76D1\u89C6\u300D\u542F\u52A8\u3002`
+    link !== null && filtered.length > 0 ? `\u5DF2\u65AD\u5F00 \xB7 \u53EA\u8BFB\u5386\u53F2 \u2014\u2014 ${LINK_TEXT[link]}\uFF1B\u4FDD\u7559 ${filtered.length} \u884C${filtered.length > 0 ? `\uFF08\u6700\u540E\u4E00\u884C ${filtered[filtered.length - 1].t}\uFF09` : ""}\uFF0C\u70B9\u4E0A\u65B9\u300C\u25B6 \u6253\u5F00\u76D1\u89C6\u300D\u7EE7\u7EED\u3002` : `\u76D1\u89C6\u672A\u542F\u52A8\uFF08${port || "auto"}@${baud}\uFF09\u2014\u2014 \u70B9\u4E0A\u65B9\u300C\u25B6 \u6253\u5F00\u76D1\u89C6\u300D\u542F\u52A8\u3002`
   ) : null);
 }
 var WAVE_TOKENS = [
@@ -8171,6 +8198,14 @@ function CockpitPane(props) {
       }
       const buf = buffersRef.current.build;
       pushLine(buf, { text: "\u2500\u2500 \u53EA\u8BFB\u9884\u89C8\uFF08\u4E0D\u4F1A\u6267\u884C\uFF09\u2500\u2500", tone: "warn", step: "preview" });
+      const dg = p.digest;
+      if (dg && dg.plan_digest) {
+        pushLine(buf, {
+          text: `\u53C2\u6570\u5FEB\u7167 ${dg.plan_digest}\uFF08\u786E\u8BA4 = \u8FD9\u4E00\u4EFD\u53C2\u6570\uFF09`,
+          tone: "warn",
+          step: "preview"
+        });
+      }
       for (const l of lines) if (l !== "") pushLine(buf, { text: l, tone: "normal", step: "preview" });
       bumpTail();
       setChannel("build");

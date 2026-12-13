@@ -99,11 +99,19 @@ class TestParseFlashImages(unittest.TestCase):
 #  2. flash._flash_images —— 命令构造（C26：预览 = 实跑）
 # ══════════════════════════════════════════════════════════════════
 class _FakeHost:
-    """最小 Host 替身：只满足 _openocd_argv 的存在性检查（argv 是纯字符串拼接）。"""
+    """最小 Host 替身：只满足 _openocd_argv 的存在性检查（argv 是纯字符串拼接）。
+
+    ★ 工具绑定改由 ``toolbinding.openocd()`` 取（包声明 → host 的 tools 键），
+      所以替身也要有 ``tool(name)``：默认键 openocd 映射到自身属性。
+    """
 
     def __init__(self, scripts_root: Path):
         self.openocd = "openocd"
         self.openocd_scripts = str(scripts_root)
+
+    def tool(self, name):
+        return {"openocd": {"path": self.openocd,
+                            "scripts": self.openocd_scripts}}.get(name, {})
 
     def probe(self, _name):
         return {}

@@ -21,13 +21,12 @@ import os
 import threading
 from pathlib import Path
 
+from .errors import DebugError        # ★ P2-b：值类型独立，持久化层不再反向 import 会话层
+
 _LOCK = threading.RLock()
 
 
 def _err_conflict(cur: int, base: int):
-    # 延迟导入：debugsession 会 import 本模块，模块顶层反向 import 会成环。
-    from .debugsession import DebugError
-
     return DebugError("debug-rev-conflict",
                       f"调试配置已被其它会话修改（当前 rev={cur}，提交 rev={base}）",
                       "重新 GET /api/debug/breakpoints 拿最新 rev 后重试")

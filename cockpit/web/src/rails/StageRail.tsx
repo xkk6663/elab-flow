@@ -401,6 +401,11 @@ export function StageRail({
               {pv.clean ? " · 已勾选 --clean" : ""}
               {pv.jobs ? ` · -j ${pv.jobs}` : ""}
             </div>
+            {pv.digest ? (
+              // 参数快照（S1 只算不拦）：按下"跑全闭环"前先看清同意的是哪一份参数。
+              // 摘要由内核 plandigest.py 计算，前端只显示。
+              <div className={s.pvNote}>参数快照 {pv.digest.plan_digest}（确认 = 这一份参数）</div>
+            ) : null}
             {pv.warnings.map((w, i) => (
               <div className={s.pvWarn} key={`w${i}`}>
                 ⚠ {w}

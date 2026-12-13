@@ -10,6 +10,7 @@ description: elab-Flow 仓库的 agent 入口：动手前先读本 skill。给�
 - 业务层：`services/elab/**`（内核：编排/构建/烧录/串口/OTA/包）+ `cockpit/server.py`（HTTP 面与自描述）
 - 数据层：`packs/**`（芯片事实）、`providers/**`（工具链命令模板）、`market/index.json`（零服务器市场索引）
 - 工具层：`packages/dsh-elab-cockpit/**`（DSH 插件，只经 loopback HTTP ICD 访问内核）
+- 工具层（MCP）：`services/elab_mcp/**`（stdio JSON-RPC 薄客户端，10 个意图级工具；宿主不支持 DSH 时用它，同样只走 HTTP）
 - 工程：`examples/**`（固件）+ `projects/*.yaml`（绑定/串口/步骤）
 
 **先找事实，再动手。** 不要凭目录名猜工程名，不要绕过 elab 直接拼 `cmake`/`idf.py`。

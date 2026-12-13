@@ -105,14 +105,14 @@ function marketSummary(data: Record<string, unknown>, q: string): Record<string,
   }
 }
 
-/** 工程接入（adapt）：write=false 只读探测，write=true 落盘（需 allowAgentWrite）。 */
-async function pkgAdapt(
+/** 工程接入（adapt，独立工具 elab_adapt）：write=false 只读探测，write=true 落盘（需 allowAgentWrite）。 */
+export async function adaptTool(
   deps: ToolsDeps,
   args: { path?: string; write?: boolean; name?: string },
 ): Promise<unknown> {
   const write = args.write === true
   if (args.path === undefined || args.path === '') {
-    return { ok: false, code: 'missing-path', note: 'action=adapt 需要 path（工程目录绝对路径）' }
+    return { ok: false, code: 'missing-path', note: 'elab_adapt 需要 path（工程目录绝对路径）' }
   }
   if (write && !deps.allowAgentWrite()) {
     return {
@@ -210,17 +210,10 @@ export async function pkgAction(
         ...(Object.keys(packs).length > 0 ? { packs: packsSummary(packs) } : {}),
       }
     }
-    if (action === 'adapt') {
-      return await pkgAdapt(deps, {
-        ...(args.path !== undefined ? { path: args.path } : {}),
-        ...(args.write !== undefined ? { write: args.write } : {}),
-        ...(args.name !== undefined ? { name: args.name } : {}),
-      })
-    }
     return {
       ok: false,
       code: 'bad-action',
-      note: 'action 必须是 status/search/install/activate/remove/update/verify/adapt',
+      note: 'action 必须是 status/search/install/activate/remove/update/verify；工程接入用 elab_adapt',
     }
   } catch (error) {
     return {

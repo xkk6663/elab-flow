@@ -229,7 +229,7 @@ git clone --depth 1 https://github.com/xkk6663/elab-flow.git D:\elab-flow
 
 | 机制 | 生效范围 | 内容 |
 |---|---|---|
-| `elab_*` 工具注册 | 进程级（所有会话） | 编译 / 烧录 / 调试 / 串口 / Modbus 的结构化工具；`autoExposeTools` 默认开。**混合门面**：7 门面 + 8 细粒度 = 15 个（`toolMode: facade` 默认；`both` 额外注册旧名别名） |
+| `elab_*` 工具注册 | 进程级（所有会话） | 编译 / 烧录 / 调试 / 串口 / Modbus 的结构化工具；`autoExposeTools` 默认开。**混合门面**：7 门面 + 1 单动作（adapt）+ 8 细粒度 = 16 个（`toolMode: facade` 默认；`both` 额外注册旧名别名） |
 | 常驻系统提示段 | 进程级（所有会话） | 插件挂载时注册 `plugin:elab-cockpit`：工具有哪些、推荐顺序、单飞/互斥/写门控/判活纪律 |
 | `elab_guide` 工具 | 按需调用 | **意图树**（每个动作带同义词/前置条件/示例）+ 旧名迁移表 + 规则 + 面板说明；只读、不启动内核，第一次接手工程或不确定用哪个工具时先调它 |
 | `.agents/skills` / `AGENTS.md` | 工作区级 | 只留给芯片长尾知识（引脚、坑位、验收清单）与工程约定，不再是必需项 |
@@ -253,7 +253,7 @@ agent：elab_status（拿工程名）→ elab_run(action="triple") → elab_log
 | 解协议帧 / 改 profile / 组帧 | `elab_frame(action="list")` → `preview`（可传草稿）→ `encode` → `save`（`rev` + `allowAgentWrite`） |
 | 单步 / 断点 / 寄存器 | `elab_debug(action="open")` → `action="control"` → `elab_debug_inspect` → `action="close"` |
 | 读 Modbus 从站 / 写寄存器 | `elab_modbus(action="open", project=…)` → `action="read"`（或 `action="start"` 起轮询）→ `action="status"` 读点表与流水；写要 `confirm=true` + `allowAgentWrite` |
-| 接新工程 / 换芯片包 | `elab_pkg(action="adapt", write=false)`（先探测）→ `elab_pkg(action="install")` |
+| 接新工程 / 换芯片包 | `elab_adapt(path, write=false)`（先探测）→ `elab_pkg(action="install")` |
 
 ### 三条硬纪律（agent 会从提示段与 `elab_guide` 读到）
 

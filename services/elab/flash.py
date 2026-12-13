@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 
 from ._winproc import proc_kwargs, spawn
+from . import toolbinding
 from .config import ElabError, to_fwd
 from .plan import Plan, plan_for
 
@@ -32,18 +33,19 @@ def _openocd_argv(plan: Plan, commands, *,
     dbg = chip.get("debug") or {}
     host = plan.host
 
-    backend = str(dbg.get("backend") or "")
-    esp_idf = backend in ("esp-idf", "idf")
-    openocd_bin = (host.openocd_esp32 or host.openocd) if esp_idf else host.openocd
-    scripts_dir = (
-        (host.openocd_esp32_scripts or host.openocd_scripts) if esp_idf
-        else host.openocd_scripts
-    )
+    # ★ 工具绑定来自**包声明**（`debug.tools`），内核不再判 `backend == "esp-idf"`
+    #   —— 见 elab/toolbinding.py 与架构审查 P1-b。
+    bound = toolbinding.openocd(host, chip)
+    openocd_bin = bound["path"]
+    scripts_dir = bound["scripts"]
     if not openocd_bin:
-        raise ElabError("elab.host.yaml 未声明 tools.openocd.path / tools.openocd_esp32.path")
+        raise ElabError(
+            f"elab.host.yaml 未声明 tools.{bound['name']}.path"
+            f"（芯片包声明 debug.tools.openocd 指向它）")
     if not scripts_dir:
         raise ElabError(
-            "elab.host.yaml 未声明 tools.openocd.scripts / tools.openocd_esp32.scripts")
+            f"elab.host.yaml 未声明 tools.{bound['name']}.scripts"
+            f"（芯片包声明 debug.tools.openocd 指向它）")
 
     # ★ interface cfg 属于【探针】（L0），target cfg 属于【芯片】（L1）—— 两者正交。
     #   SWD 就是 SWD：同一个 DAP-Link 换 target cfg 就能连不同厂家的芯片。
@@ -230,6 +232,10 @@ def flash(plan: Plan, *, dry_run: bool = False, verbose: bool = False, log=print
         res["status"] = "failed"
         tail = "\n".join(combined.strip().splitlines()[-12:])
         log("[elab] ✗ 烧录失败：\n" + tail)
+        hint = _external_hint()
+        if hint:
+            res["external_hint"] = hint.lstrip("；")
+            log("[elab]   可能原因" + hint)
     return res
 
 
@@ -240,6 +246,28 @@ def _samefile(a: str, b: str) -> bool:
         return Path(a).resolve() == Path(b).resolve()
     except OSError:
         return False
+
+
+def _external_hint() -> str:
+    """失败之后补一句"是不是别人占着探针"（P0-2）。
+
+    ★ 只在**已经失败**时问，不做前置拦截：
+      "Keil 开着"不等于"这次不能烧"，预拦会误伤正常流程；
+      而失败时给出"是谁"，正好补上 openocd 那句 ``Error: open failed`` 的信息缺口。
+    """
+    import os as _os
+    if _os.environ.get("ELAB_NO_DEVOWN") == "1":
+        return ""
+    try:
+        from . import devown as _dv
+        res = _dv.check()
+    except Exception:                     # noqa: BLE001 —— 诊断失败不能盖住原始错误
+        return ""
+    if res.get("state") == "busy":
+        return "；" + "；".join(res["reasons"]) + " → 先关掉它再试"
+    if res.get("state") == "unknown":
+        return "；无法确认探针是否被其他程序占用（进程表读不到）"
+    return ""
 
 
 def _flash_images(plan: Plan, *, dry_run: bool, verbose: bool, log,
@@ -342,6 +370,10 @@ def _flash_images(plan: Plan, *, dry_run: bool, verbose: bool, log,
         res["status"] = "failed"
         tail = "\n".join(combined.strip().splitlines()[-12:])
         log("[elab] ✗ 烧录失败：\n" + tail)
+        hint = _external_hint()
+        if hint:
+            res["external_hint"] = hint.lstrip("；")
+            log("[elab]   可能原因" + hint)
     return res
 
 
@@ -418,6 +450,10 @@ def debug(plan: Plan, *, mode: str = "print", log=print,
                     "（驾驶舱/残留 openocd）。查占用：`netstat -ano | findstr :3333`")
             else:
                 log("[elab] ✗ openocd gdb server 未在 20s 内就绪")
+            hint = _external_hint()
+            if hint:
+                res["external_hint"] = hint.lstrip("；")
+                log("[elab]   可能原因" + hint)
             return res
 
         if mode == "verify":
