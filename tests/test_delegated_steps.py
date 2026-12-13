@@ -336,10 +336,16 @@ tools:
         argv, _cwd, _label = run_mod._resolve_tool(cfg, "argjson", "t")
         base = (self.root / "examples" / "Fake" / "build")
         self.assertEqual(argv[0], "echo")
-        self.assertEqual(argv[1:], [
-            "0x2000", (base / "bootloader/bootloader.bin").as_posix(),
-            "0x10000", (base / "app.bin").as_posix(),
-        ])
+        # Windows runner 的 tempfile.gettempdir() 会给 8.3 短名（`C:/Users/RUNNER~1/...`），
+        # 内核解析出来是长名 —— 两边都 resolve 再比，别把目录名长度当断言。
+        self.assertEqual(argv[1::2], ["0x2000", "0x10000"])
+        self.assertEqual(
+            [Path(p).resolve().as_posix() for p in argv[2::2]],
+            [
+                (base / "bootloader/bootloader.bin").resolve().as_posix(),
+                (base / "app.bin").resolve().as_posix(),
+            ],
+        )
 
     def test_delegated_build_fills_memory_from_map(self):
         map_file = self.root / "examples" / "Fake" / "build" / "fake.map"
