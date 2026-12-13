@@ -149,6 +149,18 @@ npm pack --dry-run                  # 核对 files / assets / lib 体积
 npm publish                         # 默认 latest
 ```
 
+- **本机两个坑（2026-12-13 实测，各踩一次）**：`registry` 指向 `registry.npmmirror.com`（镜像不接受发布凭据），
+  且 npm 的 `userconfig` 被运行环境改成 `...\sandbox_runtime\bases\<hash>\.npmrc`（读不到 `C:\Users\xiao1\.npmrc` 里的 token，
+  `whoami` 一律报 `need auth`）。发布与核对都必须显式给两个参数：
+
+  ```powershell
+  npm whoami  --registry=https://registry.npmjs.org --userconfig="C:\Users\xiao1\.npmrc"
+  npm publish --registry=https://registry.npmjs.org --userconfig="C:\Users\xiao1\.npmrc"
+  ```
+
+  只给 `--registry` 不够 —— `userconfig` 不是 registry 的从属项。镜像上看到的版本列表会滞后（曾只见 0.5.0，
+  官方源其实已有 1.0.0），**核对已发布版本只看官方源**：`GET https://registry.npmjs.org/<pkg>` 的 `dist-tags` / `versions`。
+
 - **版本只能前进**：目标版本必须高于 npm `latest`；`0.3.0` 低于已发布的 `0.3.2` 会回退
   `latest`，应改 `0.3.3` / `0.4.0`。已发布版本不可覆盖，也不能 unpublish。
 - `package.json#files` 决定包内容：`lib`、`envpacks/manifest.json`、`cordis.patch.yml`、
