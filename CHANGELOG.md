@@ -98,6 +98,25 @@
 
 ---
 
+## [DSH 插件 1.1.1] — 2026-12-13
+
+补丁版：只动下载层，不改任何内核接口、不改工具面（仍是 16 个），可直接替换 1.1.0。
+
+- **下载出口支持代理**（新机器最常见的一类失败）：`downloadToFile` 原先裸 `https.get`，
+  Node 不读系统代理 —— 浏览器能开 GitHub、插件下载内核/工具链全超时。现在按
+  `NO_PROXY` → `HTTPS_PROXY`/`http(s)_proxy` → `ALL_PROXY` → **Windows 注册表系统代理** 的顺序解析，
+  经 HTTP 代理 `CONNECT` 建隧道后在其内做 TLS（自实现，不引第三方依赖）。
+- `ELAB_KERNEL_REPO` 可覆盖内核仓库地址（内网镜像 / 私有 fork），只接受 https，仍按 `v<ver>` 取归档。
+- 内核下载失败的文案补一句「本机若需代理请设 HTTPS_PROXY / 开 TUN 模式」，不再只回一句"下载失败"。
+- **环境包四个工具全部钉 sha256**（GCC `49cda1bf…` / CMake `67133224…` / Ninja `524b344a…` /
+  OpenOCD `94b51be5…`）：此前清单里是空串，等于首次下载只 TOFU 记录不校验。GCC / OpenOCD 取上游
+  `.sha`，CMake 取官方 `SHA-256.txt`，Ninja 本地实算；OpenOCD 另做了「下载实算 vs 上游声明」复核。
+- 新增 8 条门禁（`test/network-egress.test.mjs`）：代理环境变量大小写、`NO_PROXY` 通配/后缀/端口、
+  https 目标优先 `https_proxy`、坏代理串不抛异常、`ELAB_KERNEL_REPO` 只收 https，
+  以及**清单里每个工具必须钉 64 位 sha256**（防 TOFU 回流）。
+
+---
+
 ## [DSH 插件 1.1.0] — 2026-12-13
 
 插件 `package.json` = `1.1.0`；内核要求 ≥ `2.1.0`，默认自动准备指向 `4.2.0`（与本版内核 Release 同批发布）。

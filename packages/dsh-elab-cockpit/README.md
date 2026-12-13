@@ -194,6 +194,11 @@ git clone --depth 1 https://github.com/xkk6663/elab-flow.git D:\elab-flow
 设置页可关闭（`autoProvision=false`），关闭后回到原四步手动向导。
 不做自动 `pip install`、不自动 `git pull`（升级内核仍手动 `git -C <elabRoot> pull --ff-only`）。
 
+**需要代理才能访问 GitHub 时**：下载走 `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY`（大小写都认），
+`NO_PROXY` 可放行内网；没设环境变量时 Windows 会自动读「Internet 选项」里的系统代理
+（Clash / v2rayN 的「系统代理」模式就属于这种）。想换内网镜像或 fork，设
+`ELAB_KERNEL_REPO=https://<host>/<owner>/<repo>` 即可（只收 https，仍按 `v<ver>` 取 tag 归档）。
+
 工具链装好后靠环境变量（`ELAB_ARM_GCC_ROOT` / `ELAB_CMAKE` / `ELAB_NINJA` /
 `ELAB_OPENOCD` / `ELAB_OPENOCD_SCRIPTS`）注入内核子进程，**不会改写**你仓库里的
 `elab.host.yaml`；你自己已装好的工具链仍然优先生效（清单里装过的目录只是前置进 PATH）。

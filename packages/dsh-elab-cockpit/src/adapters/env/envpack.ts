@@ -28,6 +28,7 @@ import {
   type EnvPackSpec,
   type EnvToolSpec,
 } from '../../domain/envpack.ts'
+import { httpsAgentFor } from './proxy.ts'
 
 /** 清单随包分发：`envpacks/manifest.json`（src 与 lib 到包根都是三级）。 */
 const MANIFEST_URL = new URL('../../../envpacks/manifest.json', import.meta.url)
@@ -113,7 +114,12 @@ function openStream(url: string, hops: number): Promise<IncomingMessage> {
       reject(new Error('重定向次数过多'))
       return
     }
-    const req = httpsGet(url, { headers: { 'User-Agent': 'dsh-elab-cockpit-envpack' } }, (res) => {
+    // 代理只作用于「每一次」请求（重定向目标可能是另一个域名）。
+    const agent = httpsAgentFor(url)
+    const req = httpsGet(
+      url,
+      { headers: { 'User-Agent': 'dsh-elab-cockpit-envpack' }, ...(agent === undefined ? {} : { agent }) },
+      (res) => {
       const code = res.statusCode ?? 0
       if (code >= 300 && code < 400 && typeof res.headers.location === 'string') {
         res.resume()
@@ -132,7 +138,7 @@ function openStream(url: string, hops: number): Promise<IncomingMessage> {
   })
 }
 
-export function downloadToFile(url: string, dest: string): Promise<DownloadResult> {
+function downloadOnce(url: string, dest: string): Promise<DownloadResult> {
   return new Promise((resolve) => {
     openStream(url, 0).then((res) => {
       const hash = createHash('sha256')
@@ -151,6 +157,27 @@ export function downloadToFile(url: string, dest: string): Promise<DownloadResul
       out.on('error', (e) => resolve({ ok: false, error: `写文件失败：${e.message}` }))
     }).catch((e: unknown) => resolve({ ok: false, error: String(e instanceof Error ? e.message : e) }))
   })
+}
+
+/**
+ * 下载到文件（失败重试一次）。
+ *
+ * 为什么要重试：经代理下载时，首个隧道建连偶尔被中间设备掐断（`aborted` / ECONNRESET），
+ * 重跑一次就好 —— 这种事在网络差的机器上很常见，不该让用户看到"下载失败"再手动点重试。
+ * 半截文件必须删掉：留着会让后续 sha256 校验把一个"坏文件"判成不匹配，误导排查方向。
+ */
+export async function downloadToFile(url: string, dest: string): Promise<DownloadResult> {
+  let last: DownloadResult = { ok: false, error: '未开始下载' }
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    last = await downloadOnce(url, dest)
+    if (last.ok) return last
+    try {
+      rmSync(dest, { force: true })
+    } catch {
+      // 删不掉就算了：下次 createWriteStream 会覆盖
+    }
+  }
+  return last
 }
 
 /** 解压后若只有唯一顶层目录（上游归档惯例），逐层下探它作为解压根（不搬文件）。 */
