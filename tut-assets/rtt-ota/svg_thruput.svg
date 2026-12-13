@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 360" font-family="'Microsoft YaHei','PingFang SC',sans-serif">
+  <style>
+    .t{fill:#1f2937;font-size:13px}
+    .tt{fill:#0f172a;font-size:16px;font-weight:bold}
+    .b{fill:#1f2937;font-size:12.5px;font-weight:bold}
+    .s{fill:#475569;font-size:11.5px}
+    .mono{font-family:Consolas,monospace;font-size:11.5px}
+  </style>
+  <rect width="680" height="360" fill="#ffffff"/>
+  <text x="24" y="30" class="tt">YMODEM 吞吐：5.1 → 8.6 KB/s（+69%）</text>
+  <text x="24" y="50" class="s">瓶颈不在 Flash（49KB 只写 194ms），在主机读语义：pyserial 的 read(n) 是"凑满 n 或超时"。</text>
+
+  <!-- 左：总耗时 -->
+  <g transform="translate(70,84)">
+    <text x="150" y="0" text-anchor="middle" class="b">49 包总耗时</text>
+    <text x="40" y="40" text-anchor="end" class="s">修前</text>
+    <rect x="50" y="24" width="270" height="26" fill="#fca5a5" stroke="#dc2626" rx="3"/>
+    <text x="185" y="42" text-anchor="middle" class="t" fill="#7f1d1d">9.36 s（46% 线上极限）</text>
+    <text x="40" y="86" text-anchor="end" class="s">修后</text>
+    <rect x="50" y="70" width="163" height="26" fill="#86efac" stroke="#16a34a" rx="3"/>
+    <text x="132" y="88" text-anchor="middle" class="t" fill="#14532d">5.64 s</text>
+    <line x1="180" y1="12" x2="180" y2="110" stroke="#64748b" stroke-dasharray="5 4"/>
+    <text x="150" y="130" text-anchor="middle" class="s">线上极限 4.34 s（115200 8N1 纯字节账）</text>
+  </g>
+
+  <!-- 右：ACK p50 -->
+  <g transform="translate(430,84)">
+    <text x="120" y="0" text-anchor="middle" class="b">ACK 延迟 p50</text>
+    <text x="40" y="40" text-anchor="end" class="s">修前</text>
+    <rect x="50" y="24" width="185" height="26" fill="#fca5a5" stroke="#dc2626" rx="3"/>
+    <text x="142" y="42" text-anchor="middle" class="t" fill="#7f1d1d">127.7 ms</text>
+    <text x="40" y="86" text-anchor="end" class="s">修后</text>
+    <rect x="50" y="70" width="82" height="26" fill="#86efac" stroke="#16a34a" rx="3"/>
+    <text x="91" y="88" text-anchor="middle" class="t" fill="#14532d">56.7</text>
+    <text x="140" y="88" class="mono" fill="#166534">← min 11.8ms</text>
+    <text x="120" y="130" text-anchor="middle" class="s">分布从"固定等待"（极窄）变成随包浮动</text>
+  </g>
+
+  <!-- 根因框 -->
+  <g transform="translate(60,240)">
+    <rect x="0" y="0" width="560" height="86" fill="#eff6ff" stroke="#2563eb" rx="5"/>
+    <text x="16" y="24" class="b" fill="#1e40af">根因：Chan._fill() 用 read(512) 等 1 字节的 ACK</text>
+    <text x="16" y="46" class="s">pyserial read(n) = "凑满 n 字节或超时" → 每个 ACK 都要吃满一次端口超时（~127ms）。</text>
+    <text x="16" y="66" class="s">修法（C40k）：先问 in_waiting —— 有就按数读，没有就只等 1 字节。同一条教训 modbus 侧早已踩过。</text>
+  </g>
+  <text x="24" y="348" class="s">Flash 不是瓶颈（194ms / 2.4%）—— 进度行带 flash= 归因，防止下次又往错方向优化。</text>
+</svg>

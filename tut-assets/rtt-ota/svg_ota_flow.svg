@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 520" font-family="'Microsoft YaHei','PingFang SC',sans-serif">
+  <defs>
+    <marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#64748b"/>
+    </marker>
+  </defs>
+  <style>
+    .t{fill:#1f2937;font-size:13px}
+    .tt{fill:#0f172a;font-size:16px;font-weight:bold}
+    .b{fill:#1f2937;font-size:12.5px;font-weight:bold}
+    .s{fill:#475569;font-size:11.5px}
+    .mono{font-family:Consolas,monospace;font-size:11.5px;fill:#334155}
+  </style>
+  <rect width="680" height="520" fill="#ffffff"/>
+  <text x="24" y="30" class="tt">一次完整 OTA 的全链路（RTT 触发 → YMODEM → 回读校验 → APP 复活）</text>
+  <text x="24" y="50" class="s">两条泳道：左边主机（elab CLI / 驾驶舱），右边目标板。调试线（SWD/RTT）与串口（COM10）各司其职。</text>
+
+  <!-- 泳道标题 -->
+  <rect x="60"  y="66" width="230" height="26" fill="#dbeafe" stroke="#2563eb" rx="4"/>
+  <text x="175" y="84" text-anchor="middle" class="b" fill="#1e40af">主机（elab）</text>
+  <rect x="390" y="66" width="230" height="26" fill="#dcfce7" stroke="#16a34a" rx="4"/>
+  <text x="505" y="84" text-anchor="middle" class="b" fill="#14532d">目标板</text>
+
+  <!-- 步骤 1 -->
+  <g>
+    <rect x="60" y="106" width="230" height="46" fill="#eff6ff" stroke="#2563eb" rx="4"/>
+    <text x="72" y="124" class="b">① elab rtt send "ota"</text>
+    <text x="72" y="142" class="s">attach 会话 ~5s（C38p 优化后）</text>
+    <rect x="390" y="106" width="230" height="46" fill="#f0fdf4" stroke="#16a34a" rx="4"/>
+    <text x="402" y="124" class="b">② Poll 消费 "ota" 命令</text>
+    <text x="402" y="142" class="s">先提交 RdOff 再执行回调（C38o）</text>
+    <line x1="290" y1="129" x2="386" y2="129" stroke="#64748b" marker-end="url(#ar2)"/>
+    <text x="338" y="122" text-anchor="middle" class="mono">RTT down[0]</text>
+  </g>
+
+  <!-- 步骤 2 -->
+  <g>
+    <rect x="390" y="164" width="230" height="46" fill="#f0fdf4" stroke="#16a34a" rx="4"/>
+    <text x="402" y="182" class="b">③ 写邮筒 + NVIC_SystemReset</text>
+    <text x="402" y="200" class="s">0x2001FFF0 = 'BOOT'+'YMOD'</text>
+    <rect x="390" y="222" width="230" height="56" fill="#f0fdf4" stroke="#16a34a" rx="4"/>
+    <text x="402" y="240" class="b">④ boot 读到邮筒 → 60s 长等待</text>
+    <text x="402" y="258" class="s">0.3s 一次发 'C' 邀请；见 SOH/STX</text>
+    <text x="402" y="272" class="s">立即结束窗口，不白等</text>
+    <line x1="505" y1="152" x2="505" y2="160" stroke="#64748b" marker-end="url(#ar2)"/>
+    <line x1="505" y1="210" x2="505" y2="218" stroke="#64748b" marker-end="url(#ar2)"/>
+  </g>
+
+  <!-- 步骤 3 -->
+  <g>
+    <rect x="60" y="222" width="230" height="56" fill="#eff6ff" stroke="#2563eb" rx="4"/>
+    <text x="72" y="240" class="b">⑤ elab xfer send（YMODEM-1K）</text>
+    <text x="72" y="258" class="s">49 包 · 停等协议 · in_waiting 读 ACK</text>
+    <text x="72" y="272" class="s">（C40k：p50 127.7 → 56.7 ms）</text>
+    <line x1="290" y1="250" x2="386" y2="250" stroke="#64748b" marker-end="url(#ar2)"/>
+    <text x="338" y="243" text-anchor="middle" class="mono">UART COM10</text>
+    <line x1="386" y1="262" x2="290" y2="262" stroke="#64748b" marker-end="url(#ar2)"/>
+    <text x="338" y="278" text-anchor="middle" class="mono">ACK/CRC16</text>
+  </g>
+
+  <!-- 步骤 4 -->
+  <g>
+    <rect x="390" y="290" width="230" height="56" fill="#f0fdf4" stroke="#16a34a" rx="4"/>
+    <text x="402" y="308" class="b">⑥ 写 Flash + 回读校验（C40j）</text>
+    <text x="402" y="326" class="s">64B 分块重算 CRC32 比对接收值</text>
+    <text x="402" y="340" class="s">verified=1 才算成功，截断必被抓</text>
+    <rect x="390" y="358" width="230" height="46" fill="#f0fdf4" stroke="#16a34a" rx="4"/>
+    <text x="402" y="376" class="b">⑦ 复位 → 跳 APP → [alive] 心跳</text>
+    <text x="402" y="394" class="s">串口 / RTT 双通道可观测</text>
+    <line x1="505" y1="278" x2="505" y2="286" stroke="#64748b" marker-end="url(#ar2)"/>
+    <line x1="505" y1="346" x2="505" y2="354" stroke="#64748b" marker-end="url(#ar2)"/>
+  </g>
+
+  <!-- 步骤 5 验收 -->
+  <g>
+    <rect x="60" y="290" width="230" height="114" fill="#fffbeb" stroke="#d97706" rx="4"/>
+    <text x="72" y="308" class="b" fill="#92400e">验收三件套（不靠固件自述）</text>
+    <text x="72" y="328" class="s">· RTT tail：看 verified=1 / readback</text>
+    <text x="72" y="348" class="s">· dump 逐字节比对：设备==文件</text>
+    <text x="72" y="368" class="s">· elab monitor 串口闭环 OK</text>
+    <text x="72" y="390" class="s">（配套 tests/manual/ 两个探针脚本）</text>
+    <line x1="290" y1="381" x2="386" y2="381" stroke="#d97706" stroke-dasharray="4 3" marker-end="url(#ar2)"/>
+  </g>
+
+  <text x="24" y="440" class="s">实测（2026-11-26 真板）：49 包 5.643s ≈ 8.6 KB/s（线上极限 77%），重发 0，坏包 0；</text>
+  <text x="24" y="458" class="s">设备 dump 与文件逐字节一致，CRC32 D5EB4A06 == D5EB4A06。</text>
+  <text x="24" y="486" class="s mono">传输后的 boot 日志要立刻读：log 环形缓冲 2048B，[alive] 心跳会把 boot 段挤出去（L2）。</text>
+</svg>
