@@ -425,6 +425,31 @@ npm run build        # Host 半 tsc → lib + Client 半打包 + 契约校验
 分层纪律：工具层不 import 内核源码，只走 loopback HTTP ICD；门禁见 `test/boundary.test.mjs`。
 主题纪律：组件只用 `--elab-*` 令牌，`--dsw-*` 只在 `src/adapters/dsh-web/theme/dsw-map.ts`；门禁见 `test/style-rules.test.mjs`。
 
+## Fork 与二次开发
+
+**Apache-2.0：可以随意 fork、改、闭源商用**。硬要求只有三条：随分发保留 `LICENSE` 与 `NOTICE`、
+标注你改过什么、不要用 elab-Flow 的名称/图标暗示官方。完整清单见主仓
+[`CONTRIBUTING.md`](https://github.com/xkk6663/elab-flow/blob/main/CONTRIBUTING.md)。
+
+```bash
+git clone https://github.com/<you>/elab-flow.git
+cd elab-flow/packages/dsh-elab-cockpit
+npm ci && npm test && npm run build
+# 装进自己的 DSH profile（不用发 npm）
+dsh plugin --profile <profile> add "link:<绝对路径>/elab-flow/packages/dsh-elab-cockpit"
+```
+
+三条最容易踩的：
+
+1. **npm 包里没有 `src/`**（`files` 只含 `lib/` 与物料）。改逻辑请 clone 仓库；
+   只改 `node_modules/**/lib/*.js` 能跑，但升级即冲突、也没有类型与门禁保护。
+2. **插件只是壳**，闭环能力在内核 `services/elab/**`（烧录/串口/OTA/流程清单）。
+   只 fork 插件会得到"面板在、闭环残"；内核同样是 Apache-2.0，需要就一起 fork。
+3. **发布衍生版必须改名**（npm 上 `dsh-elab-cockpit` 已被占用），且不要拆散目录结构——
+   `prepack` 从 `../../LICENSE`、`../../NOTICE` 复制许可文件，单独拿出插件目录发布会失败。
+
+改哪里、门禁怎么跑、PR 怎么写，都收在主仓 `CONTRIBUTING.md`（含"想改什么 → 改哪里"对照表）。
+
 ## License
 
 Apache-2.0 — 授权正文见仓库根 [`LICENSE`](https://github.com/xkk6663/elab-flow/blob/main/LICENSE)，版权与归属声明见 [`NOTICE`](https://github.com/xkk6663/elab-flow/blob/main/NOTICE)。

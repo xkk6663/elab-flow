@@ -496,7 +496,8 @@ docs/**                   教程、设计约束、架构分析
 | 08 | [串口压力测试报告 · STM32F411CEU6](docs/tutorials/08-串口压力测试报告_STM32F411CEU6.md) | 高吞吐与丢数判定 |
 | 10 | [固件侧 RTT 与 OTA 优化上手 · STM32F411CEU6](docs/tutorials/10-固件侧RTT与OTA优化上手_STM32F411CEU6.md) | `rtt tail/send` 双向 · 邮筒触发 OTA · 回读校验 |
 
-深度文档（架构 / 设计约束 C1–C40 / ICD / OTA）见 [docs/README.md](docs/README.md)，版本历史见 [CHANGELOG.md](CHANGELOG.md)。
+深度文档（架构 / 设计约束 C1–C40 / ICD / OTA）见 [docs/README.md](docs/README.md)，版本历史见 [CHANGELOG.md](CHANGELOG.md)，
+贡献与 fork 二次开发（含合规清单、门禁、"想改什么→改哪里"对照表）见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 已知限制
 
@@ -518,5 +519,6 @@ docs/**                   教程、设计约束、架构分析
 
 - Apache-2.0 附带**明确的专利授权**与**变更声明**要求，适合商用集成与二次分发。
 - 本项目含来自 [Lissio](https://codeberg.org/Horldsence/Lissio)（Apache-2.0）的移植代码，归属与逐文件修改清单见 NOTICE。
+- 想 fork 二开或发布衍生版：合规清单（保留 NOTICE、声明修改、改名发布）见 [CONTRIBUTING.md](CONTRIBUTING.md) §2–§3。
 - **按 Apache-2.0 §4(d)**：二次分发本项目时请**一并携带 LICENSE 与 NOTICE**。
 - 外置社区芯片包（`artery/at32`、`espressif/esp32`）的协议由各自仓库声明，与本仓无关。

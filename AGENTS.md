@@ -6,6 +6,9 @@
 > **Agent 动手前先读** [`.agents/skills/elab-agent/SKILL.md`](.agents/skills/elab-agent/SKILL.md)：
 > 能力入口、任务路由，以及「芯片 pack / 工具链 provider / 工程绑定」的接入架构。
 > 具体调用查 [`.agents/skills/elab-tools/SKILL.md`](.agents/skills/elab-tools/SKILL.md)（CLI / HTTP / `elab_*` 工具索引）。
+>
+> **给人类贡献者 / fork 二开者的规则另有一份**：[CONTRIBUTING.md](CONTRIBUTING.md)
+> （许可义务、Fork 路径、「想改什么→改哪里」对照表、PR 要求）。两边冲突时以 AGENTS.md 的分层硬规则为准。
 
 ## 层与归属
 
