@@ -17,15 +17,19 @@
 
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import { apply as applyHost } from './app/host-app.ts'
 import { applyDiscover, type DiscoverConfig } from './adapters/kernel-http/discover-route.ts'
+import { applyToolsRoute } from './adapters/kernel-http/tools-route.ts'
 import { looksLikeElabRoot } from './adapters/kernel-process/host-process.ts'
 import { createSerialMutexTracker } from './adapters/kernel-http/routes.ts'
 import { RunArbiter } from './domain/arbiter.ts'
-import { AGENT_USAGE, registerElabTools } from './adapters/dsh-tools/tools.ts'
+import { toolCatalog } from './domain/tools.ts'
+import { AGENT_USAGE } from './adapters/dsh-tools/tools.ts'
+import { createToolRuntime, type ToolRuntime } from './adapters/dsh-tools/tool-runtime.ts'
+import { dumpMcpTools } from './adapters/env/mcp-tools.ts'
 import { registerOnce, requestRejected } from './adapters/kernel-http/route-guard.ts'
 import type { HostRouteConfig, HostRouteContext } from './adapters/kernel-http/routes.ts'
 
@@ -58,6 +62,11 @@ export type Config = {
   autoProvision?: boolean
   /** 是否注册 `elab_*` 工具给 Agent（§250，默认 true）。 */
   autoExposeTools?: boolean
+  /**
+   * 已停用的工具名（设置页开关的持久化态；默认空 = 全启用）。
+   * 运行时由 `adapters/dsh-tools/tool-runtime.ts` 逐工具挂/卸，热生效。
+   */
+  toolsDisabled?: string[]
   /** 允许 agent 写硬件/写盘（串口、适配落盘；默认 false，§6.2 规则 6）。 */
   allowAgentWrite?: boolean
   /**
@@ -74,7 +83,13 @@ export interface ResolvedConfig {
   autoProvision: boolean
   host: Partial<HostRouteConfig>
   discover: Partial<DiscoverConfig>
-  tools: { autoExposeTools: boolean; allowAgentWrite: boolean; toolMode: 'facade' | 'both' }
+  tools: {
+    autoExposeTools: boolean
+    allowAgentWrite: boolean
+    toolMode: 'facade' | 'both'
+    /** 行配置里的初始停用名单（持久化文件会叠加在它之上）。 */
+    disabled: string[]
+  }
 }
 
 export function resolveConfig(config?: Config): ResolvedConfig {
@@ -103,6 +118,7 @@ export function resolveConfig(config?: Config): ResolvedConfig {
       autoExposeTools: config?.autoExposeTools ?? true,
       allowAgentWrite: config?.allowAgentWrite ?? false,
       toolMode: config?.toolMode ?? 'facade',
+      disabled: [...(config?.toolsDisabled ?? [])],
     },
   }
 }
@@ -132,14 +148,22 @@ function cwdResolver(ctx: HostRouteContext) {
  * 「有哪些工具、推荐顺序、纪律」，业务步骤定义仍以内核自描述为准。
  * 服务缺失（宿主未挂 dsh-system-prompt）时静默跳过，不影响其余功能。
  */
-function registerAgentAnnouncement(ctx: HostRouteContext): () => void {
+function registerAgentAnnouncement(ctx: HostRouteContext, note: () => string): () => void {
   let dispose: unknown
   try {
     const service = ctx.get('systemPrompt') as
-      | { section?(entry: { name: string; order: number; text: string }): unknown }
+      | { section?(entry: { name: string; order: number; text: string | (() => string) }): unknown }
       | undefined
     if (service === undefined || typeof service.section !== 'function') return () => {}
-    dispose = service.section({ name: 'plugin:elab-cockpit', order: 500, text: AGENT_USAGE })
+    // ★ 函数式 text：工具启停是运行时事实，每轮装配重算（停用注记绝不能静态化）
+    dispose = service.section({
+      name: 'plugin:elab-cockpit',
+      order: 500,
+      text: () => {
+        const extra = note()
+        return extra === '' ? AGENT_USAGE : `${AGENT_USAGE}\n${extra}`
+      },
+    })
   } catch {
     return () => {}
   }
@@ -192,11 +216,35 @@ export function apply(ctx: HostRouteContext, config?: Config, env?: { persistPat
     onRootPersisted: (dir: string) => persistRoot(dir),
   })
 
-  // ③ 设置页配置（P4）：启动时先叠加持久化覆盖，再挂 GET/POST /elab/config
+  // ③ 工具运行时（热插拔）：持久化停用名单 > 行配置；register 返回精确 disposer，
+  //    开关即时发 tools/change（agent 下一步的声明就变），不重启 DSH。
   const persistPath = env?.persistPath ?? join(homedir(), '.dsh', 'dsh-elab-cockpit.config.json')
+  const persisted = resolvePersisted(persistPath)
+  let toolRuntime: ToolRuntime | undefined
+  const toolsDisabled = (): readonly string[] => toolRuntime?.state().disabled ?? []
+  if (resolved.tools.autoExposeTools && ctx.tools !== undefined) {
+    const toolRegister = ctx.tools.register.bind(ctx.tools) as (definition: unknown) => () => void
+    toolRuntime = createToolRuntime(
+      toolRegister,
+      {
+        ensureHost: (sessionId?: string) => hostController.ensureHost(sessionId),
+        arbiter,
+        allowAgentWrite: () => resolved.tools.allowAgentWrite,
+        warn: (msg: string) => ctx.logger?.warn?.(msg),
+        toolsDisabled,
+      },
+      {
+        mode: resolved.tools.toolMode,
+        disabled: persisted.toolsDisabled ?? resolved.tools.disabled,
+      },
+    )
+    disposers.push(() => toolRuntime?.dispose())
+  }
+
+  // ③' 设置页配置（P4）：启动时先叠加持久化覆盖，再挂 GET/POST /elab/config
   const configController = registerConfigRoute(ctx, {
     persistPath,
-    initialPatch: resolvePersisted(persistPath),
+    initialPatch: persisted,
     get(): ConfigPatch {
       return {
         elabRoot: hostController.current.elabRoot,
@@ -228,30 +276,76 @@ export function apply(ctx: HostRouteContext, config?: Config, env?: { persistPat
         discoverCurrent.limit = patch.discoverLimit
       }
       if (Object.keys(discoverNext).length > 0) discoverUpdate(discoverNext)
+      // 工具启停：外部写配置（POST /elab/config）也走同一收敛（幂等）
+      if (patch.toolsDisabled !== undefined && toolRuntime !== undefined) {
+        for (const name of toolRuntime.names()) {
+          const want = !patch.toolsDisabled.includes(name)
+          if (toolRuntime.isEnabled(name) === want) continue
+          try {
+            toolRuntime.setEnabled(name, want)
+          } catch (error) {
+            ctx.logger?.warn?.(`dsh-elab-cockpit: 工具 ${name} 启停失败（${String(error)}）`)
+          }
+        }
+      }
     },
     warn: (msg: string) => ctx.logger?.warn?.(msg),
   })
   // 向导写根 → 与设置页保存同一路径（热更新 + 持久化）
   persistRoot = (dir: string) => configController.update({ elabRoot: dir })
 
-  // ④ P5 工具化：elab_* agent 工具（§6.1，autoExposeTools=true 时注册）
-  if (resolved.tools.autoExposeTools && ctx.tools !== undefined) {
-    const toolRegister = ctx.tools.register.bind(ctx.tools)
-    registerElabTools(
-      (definition: unknown) => toolRegister(definition),
-      {
-        ensureHost: (sessionId?: string) => hostController.ensureHost(sessionId),
-        arbiter,
-        allowAgentWrite: () => resolved.tools.allowAgentWrite,
-        warn: (msg: string) => ctx.logger?.warn?.(msg),
-      },
-      resolved.tools.toolMode,
-    )
+  // ③'' 设置页「工具能力」数据面：GET/POST /elab/tools（目录 + 启停 + MCP 只读面）
+  const resolveElabRoot = (sessionId?: string): string | undefined => {
+    const configured = hostController.current.elabRoot
+    if (configured !== 'auto' && configured !== '') return configured
+    const cwd = cwdResolver(ctx)(sessionId)
+    if (cwd === undefined) return undefined
+    let cur = cwd
+    for (let i = 0; i <= 6; i += 1) {
+      if (looksLikeElabRoot(cur)) return cur
+      const next = dirname(cur)
+      if (next === cur) return undefined
+      cur = next
+    }
+    return undefined
   }
+  disposers.push(
+    applyToolsRoute(ctx, {
+      catalog: toolCatalog,
+      state: () =>
+        toolRuntime?.state() ?? {
+          enabled: [],
+          // 未启用工具面（autoExposeTools=false / 宿主无 tools）：全部按停用展示
+          disabled: toolCatalog().tools.map((t) => t.name),
+        },
+      mode: () => toolRuntime?.mode ?? resolved.tools.toolMode,
+      setEnabled(name: string, enabled: boolean): void {
+        if (toolRuntime === undefined) {
+          throw new Error('工具面未启用（autoExposeTools=false 或宿主没有 tools 服务）')
+        }
+        toolRuntime.setEnabled(name, enabled)
+        configController.update({ toolsDisabled: toolRuntime.state().disabled })
+      },
+      mcpTools: async (sessionId?: string) => {
+        const root = resolveElabRoot(sessionId)
+        if (root === undefined) {
+          return {
+            ok: false,
+            tools: [],
+            error: '找不到 elab 仓库根（可在「配置」里指定 elab 仓库根）',
+          }
+        }
+        return dumpMcpTools({
+          servicesDir: join(root, 'services'),
+          pythonPath: hostController.current.pythonPath,
+        })
+      },
+    }),
+  )
 
-  // ④' 常驻系统提示段：让 agent 在任何工程里都知道 elab_* 工具怎么用
+  // ④ 常驻系统提示段：让 agent 在任何工程里都知道 elab_* 工具怎么用
   //     （跨工程生效，不依赖 AGENTS.md / .agents/skills；细节走 elab_guide 按需取）
-  disposers.push(registerAgentAnnouncement(ctx))
+  disposers.push(registerAgentAnnouncement(ctx, () => toolRuntime?.note() ?? ''))
 
   return () => {
     for (const d of disposers) {
@@ -273,6 +367,8 @@ type ConfigPatch = {
   discoverMaxDepth?: number
   discoverLimit?: number
   autoProvision?: boolean
+  /** 已停用工具名（设置页开关持久化用；空数组 = 全启用）。 */
+  toolsDisabled?: string[]
 }
 
 /** 白名单 + 范围校验；返回 undefined 表示 body 里没有任何合法字段。 */
@@ -292,6 +388,13 @@ export function sanitizeConfigPatch(body: unknown): ConfigPatch | undefined {
     out.discoverLimit = Math.min(500, Math.max(1, Math.round(b.discoverLimit)))
   }
   if (typeof b.autoProvision === 'boolean') out.autoProvision = b.autoProvision
+  // 工具停用名单：只接受 elab_* 形状（防配置注入奇怪名字），去重后按字典序
+  if (Array.isArray(b.toolsDisabled)) {
+    const names = b.toolsDisabled.filter(
+      (n): n is string => typeof n === 'string' && /^elab_[a-z0-9_]+$/.test(n),
+    )
+    out.toolsDisabled = [...new Set(names)].sort().slice(0, 128)
+  }
   return Object.keys(out).length > 0 ? out : undefined
 }
 

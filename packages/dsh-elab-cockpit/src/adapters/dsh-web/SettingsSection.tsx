@@ -1,9 +1,12 @@
 /**
  * 设置节（settings.section，P4 融合）—— DSH 设置 → ELAB 驾驶舱。
  *
- * 可改：elab 仓库根 / python 路径 / 自动托管回收秒数 / 发现深度与上限。
- * 读 GET /elab/config，保存 POST /elab/config：宿主**热更新**（不重启即生效）
- * 并持久化到 `~/.dsh/dsh-elab-cockpit.config.json`（下次启动自动叠加）。
+ * 两个小页签（**不新增 settings.section 槽位**，只在现有节内切页）：
+ *   - 配置：elab 仓库根 / python 路径 / 自动托管回收秒数 / 发现深度与上限 + 环境探测；
+ *     读 GET /elab/config，保存 POST /elab/config：宿主**热更新**（不重启即生效）
+ *     并持久化到 `~/.dsh/dsh-elab-cockpit.config.json`（下次启动自动叠加）。
+ *   - 工具能力：Agent 工具（可热插拔）+ MCP 面（只读）+ 旧名迁移表；
+ *     读 GET /elab/tools，开关 POST /elab/tools（下一步 agent 声明即变）。
  *
  * 全部走 --elab-* 令牌（§5.5）；不保存不存在的字段（宿主白名单校验）。
  */
@@ -11,7 +14,8 @@ import React, { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 
 import { elabApi, type ElabConfig } from '../kernel-http/icd-client.ts'
-import type { EnvProbe, ProbeItem } from '../../domain/icd.ts'
+import type { EnvProbe, ProbeItem, ToolsResponse } from '../../domain/icd.ts'
+import { ToolsCapabilityView } from './ToolsCapabilityView.tsx'
 
 const inputStyle: React.CSSProperties = {
   flex: '1 1 auto',
@@ -61,7 +65,7 @@ function probeRow(label: string, item: ProbeItem | undefined, busy: boolean): Re
   )
 }
 
-export function SettingsSection(_props: Record<string, unknown>): ReactNode {
+export function SettingsSection(props: Record<string, unknown>): ReactNode {
   const [cfg, setCfg] = useState<ElabConfig | null>(null)
   const [draft, setDraft] = useState<Partial<ElabConfig>>({})
   const [status, setStatus] = useState<'loading' | 'idle' | 'saving' | 'saved' | 'error'>('loading')
@@ -69,6 +73,55 @@ export function SettingsSection(_props: Record<string, unknown>): ReactNode {
   // 环境分段（复用 GET /elab/env；只读、不 spawn 内核）
   const [env, setEnv] = useState<EnvProbe | null>(null)
   const [envBusy, setEnvBusy] = useState(false)
+
+  // 小页签：配置 / 工具能力（同一 settings.section 内切换，不新增槽位）
+  const [tab, setTab] = useState<'config' | 'tools'>('config')
+  const [tools, setTools] = useState<ToolsResponse | null>(null)
+  const [toolsBusy, setToolsBusy] = useState(false)
+  const [toolsError, setToolsError] = useState<string | null>(null)
+  const [toolsPending, setToolsPending] = useState<string | null>(null)
+  const [toolsNotice, setToolsNotice] = useState<string | null>(null)
+  // 槽位若给了 sessionId 就带上（/elab/tools 用它解析 elab 仓库根；没有就靠配置值）
+  const sessionId = typeof props?.sessionId === 'string' ? props.sessionId : undefined
+
+  const loadTools = (): void => {
+    setToolsBusy(true)
+    setToolsError(null)
+    void (async () => {
+      try {
+        const r = await elabApi.tools(sessionId)
+        setTools(r)
+      } catch (e) {
+        setToolsError(e instanceof Error ? e.message : String(e))
+      } finally {
+        setToolsBusy(false)
+      }
+    })()
+  }
+
+  const toggleTool = (name: string, enabled: boolean): void => {
+    setToolsPending(name)
+    setToolsError(null)
+    setToolsNotice(null)
+    void (async () => {
+      try {
+        const r = await elabApi.setTool(name, enabled, sessionId)
+        // 成功才改本地快照：失败时宿主状态不变，UI 也不许自己翻开关
+        setTools((cur) => (cur === null ? cur : { ...cur, state: r.state, catalog: r.catalog }))
+        setToolsNotice(`${name} 已${enabled ? '启用' : '停用'}（${enabled ? '下一步 agent 即可调用' : 'agent 声明里已无此工具'}）`)
+      } catch (e) {
+        setToolsError(`切换 ${name} 失败：${e instanceof Error ? e.message : String(e)}`)
+      } finally {
+        setToolsPending(null)
+      }
+    })()
+  }
+
+  useEffect(() => {
+    if (tab === 'tools' && tools === null && !toolsBusy) loadTools()
+    // 首次切到「工具能力」时读一次；之后靠「重新读取」
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab])
 
   const loadEnv = (): void => {
     setEnvBusy(true)
@@ -149,9 +202,52 @@ export function SettingsSection(_props: Record<string, unknown>): ReactNode {
     })()
   }
 
+  const tabBar = (
+    <div style={{ display: 'flex', gap: '6px', marginBottom: '10px' }}>
+      {(['config', 'tools'] as const).map((id) => (
+        <button
+          key={id}
+          onClick={() => setTab(id)}
+          aria-pressed={tab === id}
+          style={{
+            padding: '2px 12px',
+            fontSize: '12px',
+            borderRadius: '6px',
+            border: `1px solid ${tab === id ? 'var(--elab-btn-primary-border)' : 'var(--elab-border)'}`,
+            background: tab === id ? 'var(--elab-btn-primary-bg)' : 'transparent',
+            color: tab === id ? 'var(--elab-btn-primary-fg)' : 'var(--elab-fg-secondary)',
+            cursor: 'pointer',
+          }}
+        >
+          {id === 'config' ? '配置' : '工具能力'}
+        </button>
+      ))}
+    </div>
+  )
+
+  // 「工具能力」页签不依赖配置读取：配置读失败也要能看/改工具面
+  // （单独早返回，保留下面 cfg 的非空收窄 —— 两条页签互不阻塞）
+  if (tab === 'tools') {
+    return (
+      <div className="elab-root" style={{ padding: '12px', fontSize: '12px', color: 'var(--elab-fg-primary)' }}>
+        {tabBar}
+        <ToolsCapabilityView
+          data={tools}
+          loading={toolsBusy}
+          error={toolsError}
+          pending={toolsPending}
+          notice={toolsNotice}
+          onToggle={toggleTool}
+          onReload={loadTools}
+        />
+      </div>
+    )
+  }
+
   if (cfg === null) {
     return (
       <div className="elab-root" style={{ padding: '12px', fontSize: '12px', color: 'var(--elab-fg-muted)' }}>
+        {tabBar}
         {status === 'error' ? `配置读取失败：${error ?? '未知原因'}` : '正在读取配置…'}
       </div>
     )
@@ -159,6 +255,7 @@ export function SettingsSection(_props: Record<string, unknown>): ReactNode {
 
   return (
     <div className="elab-root" style={{ padding: '12px', fontSize: '12px', color: 'var(--elab-fg-primary)' }}>
+      {tabBar}
       <div style={rowStyle}>
         <span style={labelStyle}>elab 仓库根</span>
         <input

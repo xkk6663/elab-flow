@@ -7,13 +7,57 @@
 
 ## [Unreleased]
 
+---
+
+## [DSH 插件 1.3.0] — 2026-12-14（工具能力可视化 · Agent 工具热插拔 · MCP `--dump-tools`）
+
+功能版：新增设置页「工具能力」页签与逐工具热插拔。工具面不变（16 个），不动内核接口，
+`lib/` 重编译；`engines.dsh` 仍是 `^0.2.0-rc.1 || ^0.3.0-rc.1`。
+
+### 新增
+
+- **设置页「工具能力」页签**（并入现有 `settings.section`，不新增槽位）：Agent 工具按意图组可视化
+  （参数 / 动作 / 入口示例 / 口语同义词）+ **逐工具热插拔开关** + MCP 面工具只读清单 + 旧名迁移表。
+  数据面 `GET/POST /elab/tools`（宿主半；目录唯一事实源 `domain/tools.ts` 的 `toolCatalog()`，
+  启停是插件进程内事实）。热插拔走 `ctx.tools.register()` 返回的精确 disposer：
+  关掉一个工具 = Agent 下一步声明里没有它，**不重启 DSH**，已发起的调用不受影响；
+  开关持久化到 `toolsDisabled`（`~/.dsh/dsh-elab-cockpit.config.json`）。
+  常驻系统提示改为函数式 text（有停用才追加「别调」注记），`elab_guide` 把停用入口标 `enabled=false`。
+- **MCP `--dump-tools`**：`python -m elab_mcp.server --dump-tools` 以 JSON 打印 `TOOLS` 投影
+  （name/description/inputSchema）后退出，只读、不连内核、不自启驾驶舱；设置页用它展示 MCP 面
+  （一次性 spawn + 60s 缓存，失败降级为 `ok=false` + 人话原因，不影响 DSH 面）。
+  MCP 面**不支持逐工具热插拔**（工具表在握手时取得），UI 与文档都已写明。
+
+### 修复
+
+- `POST /elab/tools` 请求体读取对 string chunk 归一为 Buffer（宿主给 req 设了 encoding 时
+  `Buffer.concat` 会抛 TypeError，表现为「提交任何开关都 400 bad-json」）。
+
 ### 文档
 
 - 新增 [CONTRIBUTING.md](CONTRIBUTING.md)：许可义务（Apache-2.0 权利/义务、§4(b) 修改声明、§6 商标）、
   Fork 二次开发最短路径、「想改什么→改哪里」对照表、衍生版发布三坑（改名 / 别拆目录 / `lib` 入库产物）、
   合规最小清单、本地门禁与 PR 模板。
-- 插件 README 增「Fork 与二次开发」段（源码路 vs 产物路、插件只是壳、改名发布）；
-  根 README 文档段与许可证段各加一条入口。
+- 插件 README 增「Fork 与二次开发」段（源码路 vs 产物路、插件只是壳、改名发布）
+  与「设置页『工具能力』页签」段；根 README 文档段与许可证段各加一条入口。
+- `docs/agent/MCP.md` 增 `--dump-tools` 用法与「MCP 面不可逐工具热插拔」的说明。
+
+**实测证据（DSH 0.3.0-rc.2 真机，`elabverify` profile + 本地 `link:` 产物）**：
+`GET /elab/tools` → 200，目录 16 工具 / 7 组 / 47 动作，`state.enabled` 16、`disabled` 空，
+MCP 面 `source=dump-tools` 读到 10 个工具。热插拔用宿主工具注册表快照逐项核对
+（`ctx.tools.get(name)` / `getAll()`，经临时调试插件只读取证，验完已撤）：
+
+| 动作 | 注册表 | `elab_*` 数 |
+|---|---|---|
+| 基线（全开） | `elab_modbus` present | 16 |
+| `POST {"enabled":false}` | absent | 15 |
+| 重复关闭（幂等） | absent，**不触发 `tools/change`** | 15 |
+| `POST {"enabled":true}` | present，**触发 `tools/change`** | 16 |
+| `POST {"name":"elab_nope"}` | 400 `unknown-tool`，状态不变 | 15 |
+| `POST {"name":"elab_run"}`（缺 `enabled`） | 400 `bad-request`，状态不变 | 15 |
+
+停用状态跨重启保持（重启宿主后 `elab_modbus` 仍 absent），恢复开启后 `toolsDisabled` 回到 `[]`。
+`tools/change` 事件时间戳只在真实挂/卸时推进，幂等操作不推进 —— 证明开关确实改的是宿主注册表。
 
 ---
 

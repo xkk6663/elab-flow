@@ -1014,3 +1014,43 @@ export function callKind(contract, args) {
         { tool: 'elab_frame_learn', actions: ['learn', 'verify', 'auto', 'codegen'] },
     ],
 };
+/** 由契约/意图树投影出能力目录（纯函数，无 I/O）。 */
+export function toolCatalog() {
+    const tools = Object.values(TOOL_CONTRACTS).map((c) => ({
+        name: c.name,
+        summary: c.summary,
+        kind: c.kind,
+        group: c.group,
+        actions: [...(c.actions ?? [])],
+        params: Object.entries(c.parameters).map(([name, spec]) => ({
+            name,
+            type: spec.type,
+            required: spec.required === true,
+            ...(spec.description !== undefined ? { description: spec.description } : {}),
+            ...(spec.enum !== undefined ? { enum: [...spec.enum] } : {}),
+        })),
+    }));
+    return {
+        groups: TOOL_GROUPS.map((g) => ({
+            id: g.id,
+            title: g.title,
+            intent: g.intent,
+            preconditions: [...g.preconditions],
+            entries: g.entries.map((e) => ({
+                tool: e.tool,
+                ...(e.action !== undefined ? { action: e.action } : {}),
+                use: e.use,
+                synonyms: [...e.synonyms],
+                preconditions: [...e.preconditions],
+                example: e.example,
+            })),
+        })),
+        tools,
+        legacy: LEGACY_TOOLS,
+        counts: {
+            tools: tools.length,
+            groups: TOOL_GROUPS.length,
+            actions: tools.reduce((n, t) => n + t.actions.length, 0),
+        },
+    };
+}

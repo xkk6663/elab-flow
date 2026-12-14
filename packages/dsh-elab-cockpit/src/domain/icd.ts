@@ -1157,6 +1157,42 @@ export interface ElabConfig {
   autoProvision: boolean;
 }
 
+// ── Agent 工具能力（GET/POST /elab/tools）────────────────────────────
+// ★ 目录内容唯一事实源是 `domain/tools.ts`（toolCatalog()）；本文件只镜像**响应形状**。
+//   启停状态是运行时事实（插件进程内），不是内核事实 —— 内核不参与工具开关。
+
+/** MCP 面工具（独立 stdio 进程；设置页只展示，不可热插拔）。 */
+export interface McpToolInfo {
+  name: string;
+  description: string;
+}
+
+/** 工具注册面启停快照（已注册 = agent 下一步的声明里能看到）。 */
+export interface ToolSurfaceState {
+  /** 当前启用（已注册到宿主工具注册面）。 */
+  enabled: string[];
+  /** 已停用（未注册；agent 调用得到 UNKNOWN_TOOL）。 */
+  disabled: string[];
+}
+
+/** 工具能力响应（GET /elab/tools；POST 返回同样的 state + catalog）。 */
+export interface ToolsResponse {
+  ok: boolean;
+  /** 能力目录（意图组 + 注册面 + 旧名迁移表 + 计数）。 */
+  catalog: import("./tools.ts").ToolCatalog;
+  state: ToolSurfaceState;
+  /** MCP 面：python 不可用 / 仓库根未知时 `ok=false` + `error`，不影响其余字段。 */
+  mcp: {
+    ok: boolean;
+    tools: McpToolInfo[];
+    error?: string;
+    /** 取数走的是哪条出口：`self-test` = 老内核没有 `--dump-tools`，回退读文本表。 */
+    source?: "dump-tools" | "self-test";
+  };
+  /** 本次运行的注册面模式。 */
+  mode: "facade" | "both";
+}
+
 // ── 适配包 / 社区市场（GET /api/packs、POST /api/pkg/*、GET /api/pkg/job）──
 // 事实源是内核 `elab.pkg.status()`（`services/elab/pkg.py`）；本文件只做镜像。
 // ★ 消费纪律与事件信封一致：不认识的字段一律忽略（内核可先行加字段）。

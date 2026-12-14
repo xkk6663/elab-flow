@@ -2932,6 +2932,17 @@ var elabApi = {
   /** 设置页（P4）：读/保存插件配置（宿主热更新 + 持久化） */
   getConfig: () => request("/elab/config"),
   saveConfig: (patch2) => post("/elab/config", patch2),
+  // ── 工具能力（设置页「工具能力」；Agent 工具可热插拔，MCP 面只读）────
+  /**
+   * GET /elab/tools：能力目录（意图组 + 注册面 + 旧名迁移表）+ 启停快照 + MCP 面。
+   * ★ 目录的唯一事实源是插件进程内的 `domain/tools.ts`；这里只做传输。
+   */
+  tools: (sessionId) => request(withSession("/elab/tools", sessionId)),
+  /** POST /elab/tools：打开/关闭一个 Agent 工具（热生效，不重启 DSH；持久化由宿主半落盘）。 */
+  setTool: (name, enabled, sessionId) => post(
+    withSession("/elab/tools", sessionId),
+    { name, enabled }
+  ),
   // ── 适配包 / 社区市场（工具层只渲染内核投影，逻辑全在内核）────────
   /** GET /api/packs：已装包 + （可选）市场条目。market=false 跳过市场索引读取。 */
   packs: (opts) => {
@@ -7161,6 +7172,159 @@ function useSerialStream({ api, initial, project, port, baud, transport = "", ne
   };
 }
 
+// src/adapters/dsh-web/ToolsCapabilityView.tsx
+var KIND_LABEL = {
+  read: "\u53EA\u8BFB",
+  execute: "\u6267\u884C",
+  edit: "\u6539\u914D\u7F6E"
+};
+var KIND_COLOR = {
+  read: "var(--elab-fg-secondary)",
+  execute: "var(--elab-status-run)",
+  edit: "var(--elab-accent)"
+};
+var badgeStyle = {
+  flex: "0 0 auto",
+  padding: "0 6px",
+  fontSize: "var(--elab-fs-xs)",
+  lineHeight: "18px",
+  borderRadius: "var(--elab-radius-sm)",
+  border: "1px solid var(--elab-border)"
+};
+var nameStyle = {
+  fontFamily: "var(--elab-font-mono)",
+  fontSize: "var(--elab-fs-sm)",
+  color: "var(--elab-fg-primary)"
+};
+var hintStyle = {
+  fontSize: "var(--elab-fs-xs)",
+  color: "var(--elab-fg-muted)",
+  lineHeight: 1.7
+};
+var sectionStyle = {
+  marginTop: "var(--elab-space-3)",
+  borderTop: "1px solid var(--elab-border)",
+  paddingTop: "var(--elab-space-2)"
+};
+function Counts({ data }) {
+  const { counts } = data.catalog;
+  const enabled = data.state.enabled.length;
+  return /* @__PURE__ */ react_default.createElement("div", { style: { ...hintStyle, marginBottom: "var(--elab-space-2)" } }, `\u6CE8\u518C\u5DE5\u5177 ${counts.tools} \u4E2A \xB7 \u610F\u56FE\u7EC4 ${counts.groups} \u7EC4 \xB7 \u95E8\u9762\u52A8\u4F5C ${counts.actions} \u4E2A \xB7 \u5F53\u524D\u542F\u7528 ${enabled}/${counts.tools}`, data.mode === "both" ? " \xB7 \u517C\u5BB9\u6A21\u5F0F\uFF08\u542B\u65E7\u540D\u522B\u540D\uFF09" : "");
+}
+function ToolRow(props) {
+  const { tool, enabled, busy, open } = props;
+  return /* @__PURE__ */ react_default.createElement(
+    "div",
+    {
+      style: {
+        padding: "var(--elab-space-1) 0",
+        borderBottom: "1px dashed var(--elab-border)",
+        opacity: enabled ? 1 : 0.62
+      }
+    },
+    /* @__PURE__ */ react_default.createElement("div", { style: { display: "flex", gap: "var(--elab-space-2)", alignItems: "center" } }, /* @__PURE__ */ react_default.createElement(
+      "input",
+      {
+        type: "checkbox",
+        checked: enabled,
+        disabled: busy,
+        onChange: (e) => props.onToggle(Boolean(e.currentTarget.checked)),
+        "aria-label": `\u542F\u7528\u5DE5\u5177 ${tool.name}`,
+        style: { accentColor: "var(--elab-accent)", cursor: busy ? "wait" : "pointer" }
+      }
+    ), /* @__PURE__ */ react_default.createElement("span", { style: nameStyle }, tool.name), /* @__PURE__ */ react_default.createElement("span", { style: { ...badgeStyle, color: KIND_COLOR[tool.kind] } }, KIND_LABEL[tool.kind]), tool.actions.length > 0 ? /* @__PURE__ */ react_default.createElement("span", { style: { ...badgeStyle, color: "var(--elab-fg-muted)" } }, `${tool.actions.length} \u52A8\u4F5C`) : null, /* @__PURE__ */ react_default.createElement("span", { style: { flex: "1 1 auto", minWidth: 0, fontSize: "var(--elab-fs-xs)", color: "var(--elab-fg-secondary)" } }, tool.summary), /* @__PURE__ */ react_default.createElement(
+      "button",
+      {
+        onClick: props.onToggleOpen,
+        "aria-expanded": open,
+        style: {
+          flex: "0 0 auto",
+          padding: "0 6px",
+          fontSize: "var(--elab-fs-xs)",
+          borderRadius: "var(--elab-radius-sm)",
+          border: "1px solid var(--elab-border)",
+          background: "transparent",
+          color: "var(--elab-fg-secondary)",
+          cursor: "pointer"
+        }
+      },
+      open ? "\u6536\u8D77" : "\u8BE6\u60C5"
+    )),
+    open ? /* @__PURE__ */ react_default.createElement("div", { style: { paddingLeft: "var(--elab-space-4)", marginTop: "var(--elab-space-1)" } }, tool.actions.length > 0 ? /* @__PURE__ */ react_default.createElement("div", { style: hintStyle }, `\u52A8\u4F5C\uFF1A${tool.actions.join(" / ")}`) : null, tool.params.length > 0 ? /* @__PURE__ */ react_default.createElement("div", { style: hintStyle }, "\u53C2\u6570\uFF1A", tool.params.map((p) => `${p.name}${p.required ? "*" : ""}:${p.type}`).join("\u3001")) : /* @__PURE__ */ react_default.createElement("div", { style: hintStyle }, "\u53C2\u6570\uFF1A\u65E0"), props.entries.map((e) => /* @__PURE__ */ react_default.createElement("div", { key: `${tool.name}:${e.action ?? "-"}`, style: hintStyle }, `\xB7 ${e.action === void 0 ? "" : `action=${e.action} \u2192 `}${e.use}`, /* @__PURE__ */ react_default.createElement("br", null), `  \u4F8B\uFF1A${e.example}`, e.synonyms.length > 0 ? /* @__PURE__ */ react_default.createElement("br", null) : null, e.synonyms.length > 0 ? `  \u53E3\u8BED\uFF1A${e.synonyms.join("\u3001")}` : null))) : null
+  );
+}
+function McpSection({ mcp }) {
+  return /* @__PURE__ */ react_default.createElement("div", { style: sectionStyle }, /* @__PURE__ */ react_default.createElement("div", { style: { fontWeight: 600, marginBottom: "var(--elab-space-1)" } }, `MCP \u9762\u5DE5\u5177\uFF08\u53EA\u8BFB \xB7 ${mcp.tools.length} \u4E2A\uFF09`), /* @__PURE__ */ react_default.createElement("div", { style: hintStyle }, "MCP \u670D\u52A1\u5668\u662F\u72EC\u7ACB stdio \u8FDB\u7A0B\uFF0C\u5DE5\u5177\u8868\u5728\u63E1\u624B\u65F6\u4E00\u6B21\u6027\u53D6\u5F97 \u2014\u2014 \u53EA\u80FD\u5728\u5BBF\u4E3B MCP \u914D\u7F6E\u91CC\u6574\u4F53\u542F\u505C\uFF0C\u4E0D\u652F\u6301\u9010\u5DE5\u5177\u70ED\u63D2\u62D4\u3002"), mcp.ok ? null : /* @__PURE__ */ react_default.createElement("div", { style: { ...hintStyle, color: "var(--elab-status-run)" } }, `\u672A\u8BFB\u5230 MCP \u5DE5\u5177\u6E05\u5355\uFF1A${mcp.error ?? "\u672A\u77E5\u539F\u56E0"}\uFF08\u4E0D\u5F71\u54CD\u4E0A\u9762\u7684 Agent \u5DE5\u5177\uFF09`), mcp.source === "self-test" ? /* @__PURE__ */ react_default.createElement("div", { style: hintStyle }, "\u5F53\u524D elab \u5185\u6838\u8FD8\u6CA1\u6709 --dump-tools\uFF0C\u5DF2\u56DE\u9000\u8BFB --self-test \u6587\u672C\u8868\uFF08\u5DE5\u5177\u6E05\u5355\u4E00\u81F4\uFF0C\u53C2\u6570 schema \u672A\u5C55\u793A\uFF09\u3002") : null, /* @__PURE__ */ react_default.createElement("div", { style: { marginTop: "var(--elab-space-1)" } }, mcp.tools.map((t) => /* @__PURE__ */ react_default.createElement("div", { key: t.name, style: { padding: "2px 0" } }, /* @__PURE__ */ react_default.createElement("span", { style: nameStyle }, t.name), /* @__PURE__ */ react_default.createElement("span", { style: { ...hintStyle, marginLeft: "var(--elab-space-2)" } }, t.description)))));
+}
+function ToolsCapabilityView(props) {
+  const { data, loading, error, pending, notice } = props;
+  const [open, setOpen] = useState({});
+  const toggleOpen = (name) => setOpen((cur) => ({ ...cur, [name]: !cur[name] }));
+  if (data === null) {
+    return /* @__PURE__ */ react_default.createElement("div", { style: hintStyle }, loading ? "\u6B63\u5728\u8BFB\u53D6\u5DE5\u5177\u80FD\u529B\u2026" : `\u5DE5\u5177\u80FD\u529B\u8BFB\u53D6\u5931\u8D25\uFF1A${error ?? "\u672A\u77E5\u539F\u56E0"}`);
+  }
+  const enabledSet = new Set(data.state.enabled);
+  const disabledSet = new Set(data.state.disabled);
+  const known = new Set(data.catalog.tools.map((t) => t.name));
+  const extra = [...enabledSet, ...disabledSet].filter((n) => !known.has(n)).sort();
+  const allOff = data.state.enabled.length === 0;
+  return /* @__PURE__ */ react_default.createElement("div", null, /* @__PURE__ */ react_default.createElement("div", { style: { display: "flex", alignItems: "center", gap: "var(--elab-space-2)", marginBottom: "var(--elab-space-1)" } }, /* @__PURE__ */ react_default.createElement("span", { style: { fontWeight: 600 } }, "Agent \u5DE5\u5177\uFF08\u53EF\u70ED\u63D2\u62D4\uFF09"), /* @__PURE__ */ react_default.createElement(
+    "button",
+    {
+      onClick: props.onReload,
+      disabled: loading,
+      style: {
+        padding: "2px 10px",
+        fontSize: "var(--elab-fs-xs)",
+        borderRadius: "var(--elab-radius)",
+        border: "1px solid var(--elab-border-strong)",
+        background: "transparent",
+        color: "var(--elab-fg-secondary)",
+        cursor: "pointer"
+      }
+    },
+    loading ? "\u8BFB\u53D6\u4E2D\u2026" : "\u91CD\u65B0\u8BFB\u53D6"
+  )), /* @__PURE__ */ react_default.createElement("div", { style: hintStyle }, "\u5173\u6389\u4E00\u4E2A\u5DE5\u5177 = \u4ECE Agent \u7684\u5DE5\u5177\u58F0\u660E\u91CC\u6458\u6389\u5B83\uFF0C\u4E0B\u4E00\u6B65\u5373\u751F\u6548\uFF0C\u4E0D\u9700\u8981\u91CD\u542F DSH\uFF1B\u5DF2\u53D1\u8D77\u7684\u8C03\u7528\u4E0D\u53D7\u5F71\u54CD\u3002\u5F00\u5173\u72B6\u6001\u6301\u4E45\u5316\u5230 ~/.dsh/dsh-elab-cockpit.config.json\u3002"), /* @__PURE__ */ react_default.createElement(Counts, { data }), notice !== null ? /* @__PURE__ */ react_default.createElement("div", { style: { ...hintStyle, color: "var(--elab-status-ok)", marginBottom: "var(--elab-space-1)" } }, notice) : null, error !== null ? /* @__PURE__ */ react_default.createElement("div", { style: { ...hintStyle, color: "var(--elab-status-fail)", marginBottom: "var(--elab-space-1)" } }, error) : null, allOff ? /* @__PURE__ */ react_default.createElement("div", { style: { ...hintStyle, color: "var(--elab-status-run)", marginBottom: "var(--elab-space-1)" } }, "\u26A0 \u5F53\u524D\u6CA1\u6709\u4EFB\u4F55\u5DE5\u5177\u542F\u7528\uFF1AAgent \u5C06\u5B8C\u5168\u770B\u4E0D\u5230 elab_* \u80FD\u529B\uFF08\u8C03\u7528\u4F1A\u5F97\u5230 UNKNOWN_TOOL\uFF09\u3002") : null, data.catalog.groups.map((group) => {
+    const tools = data.catalog.tools.filter((t) => t.group === group.id);
+    if (tools.length === 0) return null;
+    return /* @__PURE__ */ react_default.createElement("div", { key: group.id, style: { marginTop: "var(--elab-space-2)" } }, /* @__PURE__ */ react_default.createElement("div", { style: { fontSize: "var(--elab-fs-sm)", fontWeight: 600 } }, group.title), /* @__PURE__ */ react_default.createElement("div", { style: hintStyle }, group.intent), tools.map((tool) => (
+      // ★ key 挂在原生元素上：client 侧的全局 JSX 声明（env.d.ts）只声明了
+      //   IntrinsicElements，没有 IntrinsicAttributes —— 自定义组件带 key 会被 tsc 拦。
+      /* @__PURE__ */ react_default.createElement("div", { key: tool.name }, /* @__PURE__ */ react_default.createElement(
+        ToolRow,
+        {
+          tool,
+          enabled: enabledSet.has(tool.name),
+          busy: pending === tool.name,
+          open: open[tool.name] === true,
+          onToggleOpen: () => toggleOpen(tool.name),
+          onToggle: (next) => props.onToggle(tool.name, next),
+          entries: group.entries.filter((e) => e.tool === tool.name)
+        }
+      ))
+    )));
+  }), extra.length > 0 ? /* @__PURE__ */ react_default.createElement("div", { style: { marginTop: "var(--elab-space-2)" } }, /* @__PURE__ */ react_default.createElement("div", { style: { fontSize: "var(--elab-fs-sm)", fontWeight: 600 } }, "\u65E7\u540D\u522B\u540D\uFF08\u517C\u5BB9\u6A21\u5F0F\uFF09"), extra.map((name) => /* @__PURE__ */ react_default.createElement(
+    "div",
+    {
+      key: name,
+      style: { display: "flex", gap: "var(--elab-space-2)", alignItems: "center", padding: "2px 0" }
+    },
+    /* @__PURE__ */ react_default.createElement(
+      "input",
+      {
+        type: "checkbox",
+        checked: enabledSet.has(name),
+        disabled: pending === name,
+        onChange: (e) => props.onToggle(name, Boolean(e.currentTarget.checked)),
+        "aria-label": `\u542F\u7528\u5DE5\u5177 ${name}`,
+        style: { accentColor: "var(--elab-accent)", cursor: "pointer" }
+      }
+    ),
+    /* @__PURE__ */ react_default.createElement("span", { style: nameStyle }, name),
+    /* @__PURE__ */ react_default.createElement("span", { style: hintStyle }, "\u5DF2\u5E9F\u5F03\u7684\u65E7\u540D\u522B\u540D")
+  ))) : null, /* @__PURE__ */ react_default.createElement(McpSection, { mcp: data.mcp }), /* @__PURE__ */ react_default.createElement("details", { style: sectionStyle }, /* @__PURE__ */ react_default.createElement("summary", { style: { cursor: "pointer", fontSize: "var(--elab-fs-sm)", color: "var(--elab-fg-secondary)" } }, `\u65E7\u5DE5\u5177\u540D\u8FC1\u79FB\u8868\uFF08${Object.keys(data.catalog.legacy).length} \u4E2A\uFF09`), /* @__PURE__ */ react_default.createElement("div", { style: { marginTop: "var(--elab-space-1)" } }, Object.entries(data.catalog.legacy).map(([old, targets]) => /* @__PURE__ */ react_default.createElement("div", { key: old, style: hintStyle }, /* @__PURE__ */ react_default.createElement("span", { style: nameStyle }, old), ` \u2192 ${targets.map((t) => t.action === void 0 ? t.tool : `${t.tool} action=${t.action}`).join("\uFF1B")}`)))));
+}
+
 // src/adapters/dsh-web/SettingsSection.tsx
 var inputStyle2 = {
   flex: "1 1 auto",
@@ -7200,13 +7364,53 @@ function probeRow(label, item, busy) {
     }
   ), /* @__PURE__ */ react_default.createElement("span", { style: { flex: "0 0 150px", color: "var(--elab-fg-secondary)" } }, label), /* @__PURE__ */ react_default.createElement("span", { style: { color: "var(--elab-fg-muted)", wordBreak: "break-all" } }, ok ? item?.version ?? "\u53EF\u7528" : busy ? "\u68C0\u6D4B\u4E2D\u2026" : item?.error ?? "\u672A\u68C0\u6D4B\u5230"));
 }
-function SettingsSection(_props) {
+function SettingsSection(props) {
   const [cfg, setCfg] = useState(null);
   const [draft, setDraft] = useState({});
   const [status, setStatus] = useState("loading");
   const [error, setError] = useState(null);
   const [env, setEnv] = useState(null);
   const [envBusy, setEnvBusy] = useState(false);
+  const [tab, setTab] = useState("config");
+  const [tools, setTools] = useState(null);
+  const [toolsBusy, setToolsBusy] = useState(false);
+  const [toolsError, setToolsError] = useState(null);
+  const [toolsPending, setToolsPending] = useState(null);
+  const [toolsNotice, setToolsNotice] = useState(null);
+  const sessionId = typeof props?.sessionId === "string" ? props.sessionId : void 0;
+  const loadTools = () => {
+    setToolsBusy(true);
+    setToolsError(null);
+    void (async () => {
+      try {
+        const r = await elabApi.tools(sessionId);
+        setTools(r);
+      } catch (e) {
+        setToolsError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setToolsBusy(false);
+      }
+    })();
+  };
+  const toggleTool = (name, enabled) => {
+    setToolsPending(name);
+    setToolsError(null);
+    setToolsNotice(null);
+    void (async () => {
+      try {
+        const r = await elabApi.setTool(name, enabled, sessionId);
+        setTools((cur) => cur === null ? cur : { ...cur, state: r.state, catalog: r.catalog });
+        setToolsNotice(`${name} \u5DF2${enabled ? "\u542F\u7528" : "\u505C\u7528"}\uFF08${enabled ? "\u4E0B\u4E00\u6B65 agent \u5373\u53EF\u8C03\u7528" : "agent \u58F0\u660E\u91CC\u5DF2\u65E0\u6B64\u5DE5\u5177"}\uFF09`);
+      } catch (e) {
+        setToolsError(`\u5207\u6362 ${name} \u5931\u8D25\uFF1A${e instanceof Error ? e.message : String(e)}`);
+      } finally {
+        setToolsPending(null);
+      }
+    })();
+  };
+  useEffect(() => {
+    if (tab === "tools" && tools === null && !toolsBusy) loadTools();
+  }, [tab]);
   const loadEnv = () => {
     setEnvBusy(true);
     void (async () => {
@@ -7276,10 +7480,42 @@ function SettingsSection(_props) {
       }
     })();
   };
-  if (cfg === null) {
-    return /* @__PURE__ */ react_default.createElement("div", { className: "elab-root", style: { padding: "12px", fontSize: "12px", color: "var(--elab-fg-muted)" } }, status === "error" ? `\u914D\u7F6E\u8BFB\u53D6\u5931\u8D25\uFF1A${error ?? "\u672A\u77E5\u539F\u56E0"}` : "\u6B63\u5728\u8BFB\u53D6\u914D\u7F6E\u2026");
+  const tabBar = /* @__PURE__ */ react_default.createElement("div", { style: { display: "flex", gap: "6px", marginBottom: "10px" } }, ["config", "tools"].map((id) => /* @__PURE__ */ react_default.createElement(
+    "button",
+    {
+      key: id,
+      onClick: () => setTab(id),
+      "aria-pressed": tab === id,
+      style: {
+        padding: "2px 12px",
+        fontSize: "12px",
+        borderRadius: "6px",
+        border: `1px solid ${tab === id ? "var(--elab-btn-primary-border)" : "var(--elab-border)"}`,
+        background: tab === id ? "var(--elab-btn-primary-bg)" : "transparent",
+        color: tab === id ? "var(--elab-btn-primary-fg)" : "var(--elab-fg-secondary)",
+        cursor: "pointer"
+      }
+    },
+    id === "config" ? "\u914D\u7F6E" : "\u5DE5\u5177\u80FD\u529B"
+  )));
+  if (tab === "tools") {
+    return /* @__PURE__ */ react_default.createElement("div", { className: "elab-root", style: { padding: "12px", fontSize: "12px", color: "var(--elab-fg-primary)" } }, tabBar, /* @__PURE__ */ react_default.createElement(
+      ToolsCapabilityView,
+      {
+        data: tools,
+        loading: toolsBusy,
+        error: toolsError,
+        pending: toolsPending,
+        notice: toolsNotice,
+        onToggle: toggleTool,
+        onReload: loadTools
+      }
+    ));
   }
-  return /* @__PURE__ */ react_default.createElement("div", { className: "elab-root", style: { padding: "12px", fontSize: "12px", color: "var(--elab-fg-primary)" } }, /* @__PURE__ */ react_default.createElement("div", { style: rowStyle2 }, /* @__PURE__ */ react_default.createElement("span", { style: labelStyle2 }, "elab \u4ED3\u5E93\u6839"), /* @__PURE__ */ react_default.createElement(
+  if (cfg === null) {
+    return /* @__PURE__ */ react_default.createElement("div", { className: "elab-root", style: { padding: "12px", fontSize: "12px", color: "var(--elab-fg-muted)" } }, tabBar, status === "error" ? `\u914D\u7F6E\u8BFB\u53D6\u5931\u8D25\uFF1A${error ?? "\u672A\u77E5\u539F\u56E0"}` : "\u6B63\u5728\u8BFB\u53D6\u914D\u7F6E\u2026");
+  }
+  return /* @__PURE__ */ react_default.createElement("div", { className: "elab-root", style: { padding: "12px", fontSize: "12px", color: "var(--elab-fg-primary)" } }, tabBar, /* @__PURE__ */ react_default.createElement("div", { style: rowStyle2 }, /* @__PURE__ */ react_default.createElement("span", { style: labelStyle2 }, "elab \u4ED3\u5E93\u6839"), /* @__PURE__ */ react_default.createElement(
     "input",
     {
       value: draft.elabRoot ?? cfg.elabRoot,

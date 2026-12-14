@@ -783,7 +783,28 @@ def main(argv: list[str] | None = None) -> int:
                     help="不自动拉起驾驶舱（CI / 远端驾驶舱场景）")
     ap.add_argument("--self-test", action="store_true",
                     help="打印工具表并退出（宿主配置前自检）")
+    ap.add_argument("--dump-tools", action="store_true",
+                    help="以 JSON 打印工具表（name/description/inputSchema）并退出"
+                         "（驾驶舱设置页「工具能力」读取；只读、不连内核）")
     args = ap.parse_args(argv)
+
+    if args.dump_tools:
+        # ★ 唯一事实源就是 TOOLS；设置页只展示，不复制到别处
+        json.dump(
+            [
+                {
+                    "name": t["name"],
+                    "description": t["description"],
+                    "inputSchema": t["inputSchema"],
+                }
+                for t in TOOLS
+            ],
+            sys.stdout,
+            ensure_ascii=False,
+            indent=2,
+        )
+        sys.stdout.write("\n")
+        return 0
 
     if args.self_test:
         for t in TOOLS:

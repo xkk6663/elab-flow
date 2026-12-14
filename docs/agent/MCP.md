@@ -69,7 +69,13 @@ MCP 只保留"看 → 预览 → 跑 → 等 → 读"。需要全能力时用 HT
 ```powershell
 $env:PYTHONPATH="$PWD\services"
 python -m elab_mcp.server --self-test     # 打印 10 个工具
+python -m elab_mcp.server --dump-tools    # 同一张工具表的 JSON（name/description/inputSchema）
 ```
+
+`--dump-tools` 只读、不连内核、不自启驾驶舱，输出 `TOOLS` 的 JSON 投影后退出（退出码 0）。
+驾驶舱设置页「工具能力」用它展示 MCP 面能力（一次性 spawn + 60s 缓存；python 缺失或仓库根
+未知时降级为 `ok=false` + 人话原因，不影响 DSH 面的展示）。
+★ MCP 面**不支持逐工具热插拔**：工具表在握手时一次性取得，只能在宿主 MCP 配置里整体启停。
 
 ## 3. 自启与关闭
 

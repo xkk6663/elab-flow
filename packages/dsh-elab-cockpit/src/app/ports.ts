@@ -90,6 +90,12 @@ export interface ToolDeps extends KernelPort {
   arbiter: RunArbiter
   allowAgentWrite(): boolean
   warn(msg: string): void
+  /**
+   * 当前被设置页停用的工具名（热插拔事实，插件进程内）。
+   * `elab_guide` 用它把停用入口标出来 —— 树照给，但不假装可调。
+   * 缺省（旧装配）= 全部启用。
+   */
+  toolsDisabled?(): readonly string[]
 }
 
 // ── 面板编排端口（client 半；cockpit-service 消费）────────────────

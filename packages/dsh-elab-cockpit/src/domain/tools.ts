@@ -1123,3 +1123,95 @@ export interface LegacyTarget {
     { tool: 'elab_frame_learn', actions: ['learn', 'verify', 'auto', 'codegen'] },
   ],
 }
+
+// ── 能力目录投影（驾驶舱设置页；纯数据，供 UI 可视化）─────────────────
+
+/** 参数在 UI 上的展示形状（由参数规格投影，不复制语义）。 */
+export interface ToolCatalogParam {
+  name: string
+  type: string
+  /** 门面动作选择器（required 才标星）。 */
+  required: boolean
+  description?: string
+  enum?: readonly string[]
+}
+
+/** 一个注册工具的展示投影（契约 + 归属组）。 */
+export interface ToolCatalogTool {
+  name: string
+  summary: string
+  kind: ToolCallKind
+  group: string
+  /** 门面动作枚举；细粒度工具为空数组。 */
+  actions: readonly string[]
+  params: readonly ToolCatalogParam[]
+}
+
+/**
+ * 能力目录：设置页「工具能力」的**唯一数据源**。
+ *
+ * ★ 启停状态**不在**这里：那是运行时事实（`adapters/dsh-tools/tool-runtime.ts`），
+ *   本函数只投影「有哪些能力」，UI 把两者合并渲染 —— domain 不碰宿主状态。
+ */
+export interface ToolCatalog {
+  /** 意图组（组 intent / 前置条件 / 入口与同义词）—— 给人看懂「这组解决什么」。 */
+  groups: ReadonlyArray<{
+    id: string
+    title: string
+    intent: string
+    preconditions: readonly string[]
+    entries: readonly ToolEntry[]
+  }>
+  /** 注册面（每个工具一行）。 */
+  tools: readonly ToolCatalogTool[]
+  /** 旧名 → 新入口（迁移表；设置页折叠展示）。 */
+  legacy: Readonly<Record<string, LegacyTarget[]>>
+  counts: {
+    /** 注册面工具数（= Object.keys(TOOL_CONTRACTS).length）。 */
+    tools: number
+    groups: number
+    /** 门面动作总数（不含细粒度工具自身的单动作）。 */
+    actions: number
+  }
+}
+
+/** 由契约/意图树投影出能力目录（纯函数，无 I/O）。 */
+export function toolCatalog(): ToolCatalog {
+  const tools = Object.values(TOOL_CONTRACTS).map((c): ToolCatalogTool => ({
+    name: c.name,
+    summary: c.summary,
+    kind: c.kind,
+    group: c.group,
+    actions: [...(c.actions ?? [])],
+    params: Object.entries(c.parameters).map(([name, spec]) => ({
+      name,
+      type: spec.type,
+      required: spec.required === true,
+      ...(spec.description !== undefined ? { description: spec.description } : {}),
+      ...(spec.enum !== undefined ? { enum: [...spec.enum] } : {}),
+    })),
+  }))
+  return {
+    groups: TOOL_GROUPS.map((g) => ({
+      id: g.id,
+      title: g.title,
+      intent: g.intent,
+      preconditions: [...g.preconditions],
+      entries: g.entries.map((e) => ({
+        tool: e.tool,
+        ...(e.action !== undefined ? { action: e.action } : {}),
+        use: e.use,
+        synonyms: [...e.synonyms],
+        preconditions: [...e.preconditions],
+        example: e.example,
+      })),
+    })),
+    tools,
+    legacy: LEGACY_TOOLS,
+    counts: {
+      tools: tools.length,
+      groups: TOOL_GROUPS.length,
+      actions: tools.reduce((n, t) => n + t.actions.length, 0),
+    },
+  }
+}

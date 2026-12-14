@@ -50,10 +50,14 @@ export function toolIndex() {
  * `elab_guide` 的结构化正文（渐进披露：常驻提示只留 AGENT_USAGE）。
  *
  * @param topic 只取一组（overview/run/serial/debug/frame/pkg）；缺省返回全树。
+ * @param disabled 运行时可停用的工具名（用户在设置页关掉的）—— 树照给，
+ *   但标 `enabled=false` 并给出停用提示：agent 需要知道「能力存在但没开」，
+ *   而不是以为工具不存在或反复试探。
  */
-export function agentGuidePayload(topic) {
+export function agentGuidePayload(topic, disabled = []) {
     const wanted = topic !== undefined && topic !== '' ? topic.trim() : '';
     const groups = wanted === '' ? TOOL_GROUPS : TOOL_GROUPS.filter((g) => g.id === wanted);
+    const off = new Set(disabled);
     return {
         ok: true,
         usage: AGENT_USAGE,
@@ -70,12 +74,19 @@ export function agentGuidePayload(topic) {
                 synonyms: [...e.synonyms],
                 preconditions: [...e.preconditions],
                 example: e.example,
+                ...(off.has(e.tool) ? { enabled: false } : {}),
             })),
         })),
         // 扁平索引（注册面快照）
         tools: toolIndex(),
         // 旧工具名 → 新入口（老脚本/老记忆里的名字仍能自纠）
         migrated: migratedTools(),
+        ...(off.size > 0
+            ? {
+                disabled: [...off].sort(),
+                disabledHint: '带 enabled=false 的入口已被用户在设置页停用，调用会得到 UNKNOWN_TOOL；请让用户开启，不要换名字硬试。',
+            }
+            : {}),
         rules: [
             '同一会话单飞：最多 1 个 run；human-busy 时等结束或请用户取消，不要重试刷屏。',
             '串口让位：监视开着也能直接发起含烧录/调试的 run —— 内核自动挂起监视、释放口，run 收尾按 serial.resume_after_run 恢复；不要先让用户关监视。',

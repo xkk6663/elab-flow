@@ -206,6 +206,23 @@ git clone --depth 1 https://github.com/xkk6663/elab-flow.git D:\elab-flow
 设置页（DSH 设置 → ELAB 驾驶舱）可改 `elabRoot` / `pythonPath`，保存即热更新并写入
 `~/.dsh/dsh-elab-cockpit.config.json`，重启仍生效；同页的「环境」分段复用同一探测结果。
 
+### 设置页「工具能力」页签
+
+同一设置节内的小页签（**不新增 `settings.section` 槽位**），回答「Agent 到底能调什么」：
+
+| 段 | 内容 | 可改 |
+|---|---|---|
+| Agent 工具（DSH 注册面） | 16 个 `elab_*` 工具，按意图组分组，带参数 / 动作 / 入口示例 / 口语同义词 | **可逐个开关（热插拔）** |
+| MCP 面工具 | 独立 stdio 进程的 10 个意图级工具（`python -m elab_mcp.server --dump-tools`） | 只读（握手时取表，不能逐工具热插拔） |
+| 旧工具名迁移表 | 旧名 → 新入口（老脚本/老记忆自纠） | 只读 |
+
+热插拔语义：关掉一个工具 = 从 Agent 的工具声明里摘掉它，**下一步即生效，不需要重启 DSH**，
+也不影响已发起的调用（按发起时的注册面结算）；开关持久化在 `toolsDisabled`（同上配置文件）。
+全部关掉是合法的，但常驻系统提示会告诉 Agent「别调，被要求时让用户去设置页开」，
+`elab_guide` 也会把停用入口标成 `enabled=false`（能力存在但没开），避免它换名字硬试。
+数据面：`GET /elab/tools`（目录 + 启停快照 + MCP 面）、`POST /elab/tools {name, enabled}`。
+
+
 ## 面板结构
 
 ```

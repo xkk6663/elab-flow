@@ -43,6 +43,7 @@ import type {
   SerialWidgetRunResult,
   SerialWidgetsDoc,
   SerialWriteResult,
+  ToolsResponse,
 } from '../../domain/icd.ts'
 import type {
   DebugAuditResponse,
@@ -547,6 +548,19 @@ export const elabApi = {
   getConfig: () => request<{ ok: boolean; config: ElabConfig }>('/elab/config'),
   saveConfig: (patch: Partial<ElabConfig>) =>
     post<{ ok: boolean; config: ElabConfig }>('/elab/config', patch),
+
+  // ── 工具能力（设置页「工具能力」；Agent 工具可热插拔，MCP 面只读）────
+  /**
+   * GET /elab/tools：能力目录（意图组 + 注册面 + 旧名迁移表）+ 启停快照 + MCP 面。
+   * ★ 目录的唯一事实源是插件进程内的 `domain/tools.ts`；这里只做传输。
+   */
+  tools: (sessionId?: string) => request<ToolsResponse>(withSession('/elab/tools', sessionId)),
+  /** POST /elab/tools：打开/关闭一个 Agent 工具（热生效，不重启 DSH；持久化由宿主半落盘）。 */
+  setTool: (name: string, enabled: boolean, sessionId?: string) =>
+    post<Pick<ToolsResponse, 'ok' | 'state' | 'catalog'>>(
+      withSession('/elab/tools', sessionId),
+      { name, enabled },
+    ),
 
   // ── 适配包 / 社区市场（工具层只渲染内核投影，逻辑全在内核）────────
   /** GET /api/packs：已装包 + （可选）市场条目。market=false 跳过市场索引读取。 */

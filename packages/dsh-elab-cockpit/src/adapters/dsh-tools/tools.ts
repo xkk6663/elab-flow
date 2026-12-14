@@ -54,7 +54,11 @@ export type ToolMode = 'facade' | 'both'
 /** 工具实现（契约在 domain/tools.ts；这里只管执行）。 */
 const IMPLS: Record<string, (deps: ToolsDeps, args: any) => Promise<unknown>> = {
   elab_status: async (deps) => statusSnapshot(deps),
-  elab_guide: async (_deps, args) => agentGuidePayload(typeof args?.topic === 'string' ? args.topic : undefined),
+  elab_guide: async (deps, args) =>
+    agentGuidePayload(
+      typeof args?.topic === 'string' ? args.topic : undefined,
+      deps.toolsDisabled?.() ?? [],
+    ),
   elab_log: async (deps, args) => logTail(deps, args ?? {}),
   elab_run: async (deps, args) => runAction(deps, String(args?.action ?? ''), args ?? {}),
   elab_serial: async (deps, args) => serialAction(deps, String(args?.action ?? ''), args ?? {}),
@@ -101,6 +105,47 @@ function titleFor(contract: ToolContract, args: unknown): string {
   return base
 }
 
+/** 旧名别名定义（同 `legacyToolDefinitions()` 的一项）。 */
+type LegacyDefinition = ReturnType<typeof legacyToolDefinitions>[number]
+
+/**
+ * 单个工具的注册定义（批量注册与**运行时逐工具挂/卸**共用同一构造）。
+ *
+ * @throws 契约没有对应实现（数据/实现脱节，必须在装配期炸出来而不是静默跳过）
+ */
+export function buildToolDefinition(contract: ToolContract, deps: ToolsDeps): unknown {
+  const impl = IMPLS[contract.name]
+  if (impl === undefined) throw new Error(`工具 ${contract.name} 没有实现`)
+  return makeTool({
+    name: contract.name,
+    description: contract.description,
+    parameters: contract.parameters,
+    output: jsonOutput,
+    presentCall: (args: unknown) => ({
+      card: 'generic',
+      kind: callKind(contract, args),
+      title: titleFor(contract, args),
+    }),
+    async execute(args: any) {
+      return impl(deps, args ?? {})
+    },
+  })
+}
+
+/** 旧名别名的注册定义（`mode='both'` 过渡期用；卡片标废弃）。 */
+export function buildLegacyDefinition(legacy: LegacyDefinition, deps: ToolsDeps): unknown {
+  return makeTool({
+    name: legacy.name,
+    description: legacy.description,
+    parameters: legacy.parameters,
+    output: jsonOutput,
+    presentCall: () => ({ card: 'generic', kind: legacy.kind, title: `${legacy.name}（已废弃）` }),
+    async execute(args: any) {
+      return legacy.execute(deps, args ?? {})
+    },
+  })
+}
+
 /**
  * 注册全部 elab_* 工具（autoExposeTools=true 时由入口调用）。
  *
@@ -123,45 +168,16 @@ export function registerElabTools(
 
   // ① 新工具（门面 + 细粒度）
   for (const contract of Object.values(TOOL_CONTRACTS)) {
-    const impl = IMPLS[contract.name]
-    if (impl === undefined) {
-      deps.warn(`dsh-elab-cockpit: 工具 ${contract.name} 没有实现，已跳过`)
-      continue
+    try {
+      add(buildToolDefinition(contract, deps))
+    } catch (error) {
+      deps.warn(`dsh-elab-cockpit: 工具 ${contract.name} 构造失败，已跳过（${String(error)}）`)
     }
-    add(
-      makeTool({
-        name: contract.name,
-        description: contract.description,
-        parameters: contract.parameters,
-        output: jsonOutput,
-        presentCall: (args: unknown) => ({
-          card: 'generic',
-          kind: callKind(contract, args),
-          title: titleFor(contract, args),
-        }),
-        async execute(args: any) {
-          return impl(deps, args ?? {})
-        },
-      }),
-    )
   }
 
   // ② 旧名别名（默认不注册；过渡期用）
   if (mode !== 'facade') {
-    for (const legacy of legacyToolDefinitions()) {
-      add(
-        makeTool({
-          name: legacy.name,
-          description: legacy.description,
-          parameters: legacy.parameters,
-          output: jsonOutput,
-          presentCall: () => ({ card: 'generic', kind: legacy.kind, title: `${legacy.name}（已废弃）` }),
-          async execute(args: any) {
-            return legacy.execute(deps, args ?? {})
-          },
-        }),
-      )
-    }
+    for (const legacy of legacyToolDefinitions()) add(buildLegacyDefinition(legacy, deps))
   }
 
   return () => {
