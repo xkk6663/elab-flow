@@ -356,6 +356,16 @@ tag 打本地，等网络可用再推送。**不要**为了发 Release 去动远
 > 且发布后 **registry 有 1–2 分钟传播延迟** —— 立刻 `npm view` 会看不到新版本，
 > 别误判为发布失败；轮询 `GET https://registry.npmjs.org/<pkg>` 的 `dist-tags` 确认。
 
+> 本轮（插件 1.2.0）实测**元数据与 tarball 分两批传播**，比 `dist-tags` 晚约 4–5 分钟：
+> `dist-tags` 已 `latest: 1.2.0`、`GET /<pkg>/1.2.0` 也 200，但 tarball 精确 URL
+> `GET /<pkg>/-/<pkg>-1.2.0.tgz` 仍 404（**加任意查询参数 `?cb=1` 就 200** —— 说明是 CDN
+> 对精确 URL 的 404 负缓存，不是包没上传）。症状：`dsh plugin add` 报
+> `ERR_PNPM_FETCH_404 ... /-/dsh-elab-cockpit-1.2.0.tgz`，`npm install` 报 `ETARGET`
+> 或 `404 'pkg@https://...tgz' is not in this registry`，而 `npm view <pkg>@<ver>` 正常。
+> **判据 = tarball 精确 URL 的 200**，等到它再验收；中途可用
+> `curl -o pkg.tgz "<tarball>?cb=$(date +%s)"` 取已发布产物（先核对 sha1 == `dist.shasum`）
+> 装进临时 profile 跑功能验收，但**别把 `file:` 安装当成 npm 安装的证明**。
+
 ### 8.4 发布后核对（Release 专属）
 
 | 项 | 怎么查 |

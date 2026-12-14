@@ -123,6 +123,13 @@
 `elabRoot`；`/elab/config`、`/elab/envpack`、`/elab/api/discover` 均 200；首页 boot graph 含
 `dsh-elab-cockpit/client.js` 行；真实 `ToolsService` 上注册 16 契约 + 16 旧名别名 = 32，零告警。
 
+**发布后复验（npm 1.2.0，2026-12-14）**：全新 profile `dsh plugin add dsh-elab-cockpit@1.2.0`
+（依赖 spec 落成 `1.2.0`，非 `link:`/`file:`）→ 起宿主后 `/elab/host`、`/elab/config`、
+`/elab/envpack`、`/elab/api/discover` 全 200，首页 `elab-bundle` 含 right-pane tab 槽位与
+`dsh-elab-cockpit/client.js`，启动日志零 incompatible/deny/error；包内 `lib/**` 与仓库构建
+sha256 逐文件一致。注：发布后元数据约 1 分钟可见、tarball 精确 URL 的 404 负缓存约 5 分钟才消
+（期间 `dsh plugin add` 报 `ERR_PNPM_FETCH_404`，不是发布失败）。
+
 ---
 
 ## [DSH 插件 1.1.1] — 2026-12-13
