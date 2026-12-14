@@ -2,7 +2,7 @@
  * Host 半：`/elab/*` 路由 —— API 代理 + SSE 透传 + 健康/清理。
  *
  * 设计要点（全部来自实测，见文档 §4.2/§4.3/§14）：
- *   ① 每条路由先过 `ctx.connection.requestRejection(req)`（照 better-sidebar 的 fence）；
+ *   ① 每条路由先过 `requestRejected(ctx, req)`（0.2 走 connection 围栏，0.3+ 由传输层 authorize）；
  *   ② **方法白名单**：只转发已知端点，不做通配反代 ——
  *      否则上游将来新增危险端点会被自动暴露；
  *   ③ `POST /elab/api/run` 统一注入 `actor`：面板点 = human，工具调 = agent；
@@ -10,7 +10,7 @@
  *      `no-transform`、心跳；收到 `stream/closed` 由浏览器侧关闭；
  *   ⑤ 进程按需启动（`ensureHost`），空闲超时回收。
  */
-import { registerOnce } from "./route-guard.js";
+import { registerOnce, requestRejected } from "./route-guard.js";
 export function createSerialMutexTracker() {
     let active = false;
     return {
@@ -139,7 +139,7 @@ export function registerApiRoute(ctx, deps) {
         kind: 'prefix',
         path: '/elab/api',
         handler: async (req, res) => {
-            if (ctx.connection?.requestRejection(req) !== undefined) {
+            if (requestRejected(ctx, req)) {
                 return err(res, 403, 'forbidden', 'forbidden');
             }
             const url = new URL(req.url ?? '/', 'http://dsh.internal');
@@ -290,7 +290,7 @@ export function registerDebugEventsRoute(ctx, deps) {
         kind: 'exact',
         path: '/elab/debug/events',
         handler: async (req, res) => {
-            if (ctx.connection?.requestRejection(req) !== undefined) {
+            if (requestRejected(ctx, req)) {
                 return err(res, 403, 'forbidden', 'forbidden');
             }
             if (req.method !== 'GET') {
@@ -360,7 +360,7 @@ export function registerEventsRoute(ctx, deps) {
         kind: 'exact',
         path: '/elab/events',
         handler: async (req, res) => {
-            if (ctx.connection?.requestRejection(req) !== undefined) {
+            if (requestRejected(ctx, req)) {
                 return err(res, 403, 'forbidden', 'forbidden');
             }
             if (req.method !== 'GET') {

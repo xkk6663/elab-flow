@@ -1,7 +1,7 @@
 /**
  * dsh-elab-cockpit —— Host 半入口（cordis 插件契约）。
  *
- * 暴露的 HTTP 面（全部先过 `ctx.connection.requestRejection`）：
+ * 暴露的 HTTP 面（全部先过 `requestRejected(ctx, req)`）：
  *   GET  /elab/host                    健康、端口、Job 状态、留存配置
  *   GET  /elab/api/discover            工程发现（会话 cwd 扫描，纯文件系统）
  *   *    /elab/api/{白名单}             转发到 cockpit 的 /api/*
@@ -26,7 +26,7 @@ import { looksLikeElabRoot } from './adapters/kernel-process/host-process.ts'
 import { createSerialMutexTracker } from './adapters/kernel-http/routes.ts'
 import { RunArbiter } from './domain/arbiter.ts'
 import { AGENT_USAGE, registerElabTools } from './adapters/dsh-tools/tools.ts'
-import { registerOnce } from './adapters/kernel-http/route-guard.ts'
+import { registerOnce, requestRejected } from './adapters/kernel-http/route-guard.ts'
 import type { HostRouteConfig, HostRouteContext } from './adapters/kernel-http/routes.ts'
 
 /** cordis 行 id（与 cordis.patch.yml 一致）。 */
@@ -350,7 +350,7 @@ function registerConfigRoute(
     kind: 'exact',
     path: '/elab/config',
     handler: async (req: IncomingMessage, res: ServerResponse) => {
-      if (ctx.connection?.requestRejection(req) !== undefined) {
+      if (requestRejected(ctx, req)) {
         return respond(res, 403, { ok: false, error: { code: 'forbidden' } })
       }
       if (req.method === 'GET') {

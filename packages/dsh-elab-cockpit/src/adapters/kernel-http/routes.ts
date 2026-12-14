@@ -2,7 +2,7 @@
  * Host 半：`/elab/*` 路由 —— API 代理 + SSE 透传 + 健康/清理。
  *
  * 设计要点（全部来自实测，见文档 §4.2/§4.3/§14）：
- *   ① 每条路由先过 `ctx.connection.requestRejection(req)`（照 better-sidebar 的 fence）；
+ *   ① 每条路由先过 `requestRejected(ctx, req)`（0.2 走 connection 围栏，0.3+ 由传输层 authorize）；
  *   ② **方法白名单**：只转发已知端点，不做通配反代 ——
  *      否则上游将来新增危险端点会被自动暴露；
  *   ③ `POST /elab/api/run` 统一注入 `actor`：面板点 = human，工具调 = agent；
@@ -13,7 +13,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
-import { registerOnce } from './route-guard.ts'
+import { registerOnce, requestRejected } from './route-guard.ts'
 import type { KernelProxyDeps, RetentionConfig, SerialMutexPort } from '../../app/ports.ts'
 
 /**
@@ -45,7 +45,7 @@ export interface HostRouteContext {
       handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
     }): () => void
   }
-  connection?: { requestRejection(req: unknown): unknown }
+  connection?: { requestRejection?(req: unknown): unknown }
   sessions?: { get(id: string): { header?: { cwd?: string } } | undefined }
   workingDirectory?: { get(session: unknown): string | undefined; defaultDirectory?: string }
   /** P5：agent 工具注册面（dsh-tools 服务；结构化声明，不 import 宿主类型）。 */
@@ -194,7 +194,7 @@ export function registerApiRoute(ctx: HostRouteContext, deps: ProxyDeps): () => 
     kind: 'prefix',
     path: '/elab/api',
     handler: async (req, res) => {
-      if (ctx.connection?.requestRejection(req) !== undefined) {
+      if (requestRejected(ctx, req)) {
         return err(res, 403, 'forbidden', 'forbidden')
       }
       const url = new URL(req.url ?? '/', 'http://dsh.internal')
@@ -341,7 +341,7 @@ export function registerDebugEventsRoute(ctx: HostRouteContext, deps: ProxyDeps)
     kind: 'exact',
     path: '/elab/debug/events',
     handler: async (req, res) => {
-      if (ctx.connection?.requestRejection(req) !== undefined) {
+      if (requestRejected(ctx, req)) {
         return err(res, 403, 'forbidden', 'forbidden')
       }
       if (req.method !== 'GET') {
@@ -403,7 +403,7 @@ export function registerEventsRoute(ctx: HostRouteContext, deps: ProxyDeps): () 
     kind: 'exact',
     path: '/elab/events',
     handler: async (req, res) => {
-      if (ctx.connection?.requestRejection(req) !== undefined) {
+      if (requestRejected(ctx, req)) {
         return err(res, 403, 'forbidden', 'forbidden')
       }
       if (req.method !== 'GET') {

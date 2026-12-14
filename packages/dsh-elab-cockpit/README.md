@@ -168,7 +168,7 @@ TCP 服务端 = 本机监听等设备连入，UDP = 本机监听等设备发包�
 | 可选 `pyserial` | 串口读写；缺失时其它功能不受影响 |
 | 工具链 | `arm-none-eabi-gcc 13.3.1` / `CMake 3.28.1` / `Ninja 1.11.1` / `OpenOCD 0.12.0-3`：缺件时**自动安装**到 `~/.dsh/elab/env`（xpack / Kitware / ninja-build 官方上游直链 + sha256，约 400 MB，仅 Windows x64）；已装过自己的则跳过。版本清单见 [`envpacks/manifest.json`](envpacks/manifest.json) |
 | 探针 | 不绑定品牌：`elab.host.yaml: probes.list` 内置 `atlink` / `dap` / `stlink` / `jlink`，工程接入文件用 `debug.probe` 选择。ST-Link 免装厂商软件；J-Link 需先装 SEGGER 驱动（仍由 OpenOCD 驱动） |
-| DSH | `>= 0.2.0-rc.1` |
+| DSH | `>= 0.2.0-rc.1 < 0.4.0`（1.2.0 起同一份产物同时适配 **0.2 / 0.3** 内核） |
 
 也可以手动准备内核（三种入口共用同一内核事件流）：
 
@@ -401,6 +401,18 @@ npm install dsh-elab-cockpit
 ```
 
 本地开发时把本目录链接进 DSH profile 的 `node_modules` 即可，无需拷贝源码。
+
+### 兼容性（DSH 0.2 / 0.3）
+
+`1.2.0` 起同一份产物双区间适配。0.3 内核有三处破坏性变化，插件已按「有则用、无则交宿主」处理：
+
+| 位置 | DSH 0.2.x | DSH 0.3.0+ | 插件做法 |
+|---|---|---|---|
+| 安装准入 | `engines.dsh` 只有 `^0.2.0-rc.1` | 运行时是 `0.3.0-rc.x` | `engines.dsh: ^0.2.0-rc.1 \|\| ^0.3.0-rc.1` |
+| 请求准入 | `ctx.connection.requestRejection(req)` | 方法删除，WebServer 在调用 handler 前跑 `webserver/authorize`（无 `auth` 字段默认 `required`） | `requestRejected(ctx, req)`：有旧方法走旧方法，没有就交给传输层 |
+| Client 模块边 | `dsh.client.inject` 可列 `@deepseek-ai/dsh-client-runtime` | 该包已不存在；`inject` 是**包行**依赖边，列了不存在的行会让 Client 半永远等不到 | 去掉该 inject（本插件只 `require('react')`，`slots` 走 `inject` 服务） |
+
+`@deepseek-ai/dsh-tools` 跟随宿主升到 `^0.3.0-rc.2`（`defineTool` 的产物契约未变，工具面仍是 16 个）。
 
 ## 开发与验证（cwd = 主仓的 `packages/dsh-elab-cockpit`）
 

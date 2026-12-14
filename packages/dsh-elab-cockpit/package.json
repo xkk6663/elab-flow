@@ -1,6 +1,6 @@
 {
   "name": "dsh-elab-cockpit",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "嵌入式闭环开发的 DSH 驾驶舱：agent 在面板里闭环开发 STM32（发现/编译/烧录/调试/串口），开发过程对用户全程可视化——阶梯进度、实时日志、RAM/FLASH 占用、串口波形",
   "keywords": [
     "dsh",
@@ -30,7 +30,7 @@
   },
   "engines": {
     "node": ">=20",
-    "dsh": "^0.2.0-rc.1"
+    "dsh": "^0.2.0-rc.1 || ^0.3.0-rc.1"
   },
   "scripts": {
     "test": "node --experimental-strip-types --import ./test/core-hooks.mjs --test \"test/*.test.mjs\"",
@@ -52,28 +52,21 @@
     },
     "client": {
       "platform": "web",
-      "immediately": true,
-      "inject": [
-        "@deepseek-ai/dsh-client-runtime"
-      ]
+      "immediately": true
     },
     "manifestVersion": 1
   },
   "dependencies": {
-    "@deepseek-ai/dsh-tools": "0.2.1-rc.2",
+    "@deepseek-ai/dsh-tools": "^0.3.0-rc.2",
     "adm-zip": "^0.5.16",
     "yaml": "^2.9.1"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.0.4",
-    "@deepseek-ai/dsh-client-runtime": ">=0.1.5-rc.1",
-    "@deepseek-ai/dsh-host-webserver": ">=0.1.5-rc.1",
-    "react": "^18.2.0"
+    "@deepseek-ai/cordis": "^4.2.0",
+    "@deepseek-ai/dsh-host-webserver": ">=0.1.5-rc.1 <0.4.0",
+    "react": "^18.2.0 || ^19.3.1"
   },
   "peerDependenciesMeta": {
-    "@deepseek-ai/dsh-client-runtime": {
-      "optional": true
-    },
     "@deepseek-ai/dsh-host-webserver": {
       "optional": true
     }

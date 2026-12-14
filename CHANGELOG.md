@@ -98,6 +98,33 @@
 
 ---
 
+## [DSH 插件 1.2.0] — 2026-12-14
+
+适配 **DSH 0.3.0-rc.2**（DSH NEXT 2.0.27 / DeepSeek Harness 桌面版 0.3.0-rc.2）。同一份产物仍可装 0.2.x 内核，
+工具面不变（16 个），不动内核接口，`lib/` 重编译。
+
+- **装不上**：`engines.dsh` 原为 `^0.2.0-rc.1`，0.3 运行时被判不兼容 → 安装被拒
+  （`incompatible-version`，profile 启动直接 deny）。改为 `^0.2.0-rc.1 || ^0.3.0-rc.1`。
+- **`/elab/*` 全 400（更隐蔽的一处）**：0.3 删掉了 `ctx.connection.requestRejection`，
+  准入前移到 WebServer 的 `webserver/authorize`（无 `auth` 的路由默认 `required`）。
+  旧代码调用已不存在的方法 → handler 抛 `TypeError` → WebServer 兜成**400 空响应**：
+  面板能打开、插件"看着已加载"，但每条路由全挂。
+  新增 `requestRejected(ctx, req)`（`adapters/kernel-http/route-guard.ts`）：有旧方法走旧方法、
+  没有就交宿主；旧方法抛错时失败闭合。8 处调用点统一改走它。
+- **Client 半的悬空依赖边**：`dsh.client.inject` 里的 `@deepseek-ai/dsh-client-runtime` 在 0.3
+  已被删除。`inject` 是包行依赖边，列了不存在的行会让 Client 半永远等不到 factory（面板不出现）。
+  去掉该边（本插件只 `require('react')`，`slots` 走 `inject: ['slots']` 服务）。
+- `@deepseek-ai/dsh-tools` 依赖升 `^0.3.0-rc.2`（`defineTool` 产物契约未变，16 个工具注册实测通过）；
+  peer 收紧为 `@deepseek-ai/cordis ^4.2.0`（宿主 0.3 自带 4.2.0）。
+- 新增 `test/connection-fence.test.mjs`（6 条）：0.2 拒绝/放行、0.3 无旧方法放行、无 connection 服务、
+  旧方法抛错失败闭合、`this` 绑定。
+
+**实测证据（0.3.0-rc.2 真机）**：独立 profile `elabcompat` 装入后 `GET /elab/host` → 200 且解析出
+`elabRoot`；`/elab/config`、`/elab/envpack`、`/elab/api/discover` 均 200；首页 boot graph 含
+`dsh-elab-cockpit/client.js` 行；真实 `ToolsService` 上注册 16 契约 + 16 旧名别名 = 32，零告警。
+
+---
+
 ## [DSH 插件 1.1.1] — 2026-12-13
 
 补丁版：只动下载层，不改任何内核接口、不改工具面（仍是 16 个），可直接替换 1.1.0。

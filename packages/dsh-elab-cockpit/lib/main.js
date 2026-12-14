@@ -1,7 +1,7 @@
 /**
  * dsh-elab-cockpit —— Host 半入口（cordis 插件契约）。
  *
- * 暴露的 HTTP 面（全部先过 `ctx.connection.requestRejection`）：
+ * 暴露的 HTTP 面（全部先过 `requestRejected(ctx, req)`）：
  *   GET  /elab/host                    健康、端口、Job 状态、留存配置
  *   GET  /elab/api/discover            工程发现（会话 cwd 扫描，纯文件系统）
  *   *    /elab/api/{白名单}             转发到 cockpit 的 /api/*
@@ -23,7 +23,7 @@ import { looksLikeElabRoot } from "./adapters/kernel-process/host-process.js";
 import { createSerialMutexTracker } from "./adapters/kernel-http/routes.js";
 import { RunArbiter } from "./domain/arbiter.js";
 import { AGENT_USAGE, registerElabTools } from "./adapters/dsh-tools/tools.js";
-import { registerOnce } from "./adapters/kernel-http/route-guard.js";
+import { registerOnce, requestRejected } from "./adapters/kernel-http/route-guard.js";
 /** cordis 行 id（与 cordis.patch.yml 一致）。 */
 export const name = 'dsh-elab-cockpit';
 /** 挂载前必须就绪的服务：路由、连接准入、会话（用于解析 cwd）、工具注册面。 */
@@ -276,7 +276,7 @@ function registerConfigRoute(ctx, opts) {
         kind: 'exact',
         path: '/elab/config',
         handler: async (req, res) => {
-            if (ctx.connection?.requestRejection(req) !== undefined) {
+            if (requestRejected(ctx, req)) {
                 return respond(res, 403, { ok: false, error: { code: 'forbidden' } });
             }
             if (req.method === 'GET') {

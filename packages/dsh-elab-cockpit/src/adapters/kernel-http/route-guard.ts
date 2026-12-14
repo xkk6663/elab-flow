@@ -48,6 +48,39 @@ export interface RegistrationHost<Req = unknown, Res = unknown> {
 }
 
 /**
+ * 连接准入围栏（跨 DSH 版本，2026-12-14 实测）。
+ *
+ * - **DSH 0.2.x**：`ctx.connection.requestRejection(req)` 是插件侧同步围栏，
+ *   返回非 `undefined` 即拒绝（本插件 1.1.x 起一直这么写）。
+ * - **DSH 0.3.0+**：该方法**已删除**（整包 `@deepseek-ai/dsh-client-connection`
+ *   只剩 `admit()` / `isTrustedRequest()`），准入前移到传输层：WebServer 在调用
+ *   handler 之前先跑 `webserver/authorize`，没有 `auth` 字段的路由默认策略是
+ *   `required` —— Host/Origin 围栏（403）与凭据校验（401/503）都在那里完成。
+ *
+ * ★ 症状（0.3.0-rc.2 真机）：直接写 `ctx.connection?.requestRejection(req)`
+ *   会在 handler 里抛 `TypeError: ... is not a function`，被 WebServer 兜成
+ *   **400 空响应** —— 表现为「面板打得开、/elab/* 全部 400」，而不是加载失败。
+ *
+ * 所以：有旧方法就走旧方法（0.2 内核仍受同一份保护），没有就交给宿主传输层，
+ * 这里放行。旧方法自己抛错时**拒绝**（失败闭合，不因异常放行）。
+ */
+export interface ConnectionFenceHost {
+  connection?: { requestRejection?(req: unknown): unknown }
+}
+
+export function requestRejected(ctx: ConnectionFenceHost, req: unknown): boolean {
+  const connection = ctx.connection
+  if (connection === undefined) return false
+  const reject = connection.requestRejection
+  if (typeof reject !== 'function') return false // 0.3.0+：传输层已 authorize
+  try {
+    return reject.call(connection, req) !== undefined
+  } catch {
+    return true
+  }
+}
+
+/**
  * 幂等注册：同一 ctx 上同一 (kind, path) 只真正注册一次。
  *
  * 引用计数：多个持有者（新旧 fiber）都调用时，只有最后一个释放才真正移除路由。

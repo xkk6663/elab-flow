@@ -6,7 +6,7 @@
  *   扫描算法在 `discovery.ts`（纯函数、可注入 fs、有 11 条单测）。
  *
  * 三条硬约束（来自调研）：
- *   ① 每条路由先过 `ctx.connection.requestRejection(req)`（照 better-sidebar 的 fence）；
+ *   ① 每条路由先过 `requestRejected(ctx, req)`（0.2 走 connection 围栏，0.3+ 由传输层 authorize）；
  *   ② 启动 **不 spawn Python**：发现是纯文件系统扫描（实测本仓库 65 目录 / ~50ms）；
  *   ③ 绝不写盘：写仍走 Python 的 `POST /api/adapt`（六道保护在那里）。
  */
@@ -14,7 +14,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
-import { registerOnce } from "./route-guard.js";
+import { registerOnce, requestRejected } from "./route-guard.js";
 import { parse as parseYaml } from 'yaml';
 import { discoverProjects, DEFAULT_LIMIT, DEFAULT_MAX_DEPTH, normalizePath, } from "./discovery.js";
 export const DEFAULT_CONFIG = {
@@ -238,7 +238,7 @@ export function registerDiscoverRoute(ctx, service) {
         path: '/elab/api/discover',
         handler: async (req, res) => {
             // ① 鉴权 fence：与宿主 /api 网关同一套准入
-            if (ctx.connection !== undefined && ctx.connection.requestRejection(req) !== undefined) {
+            if (requestRejected(ctx, req)) {
                 writeJson(res, 403, { ok: false, error: { code: 'forbidden', message: 'forbidden' } });
                 return;
             }

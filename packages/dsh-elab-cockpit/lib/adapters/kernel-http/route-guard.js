@@ -25,6 +25,20 @@ function tableOf(ctx) {
     }
     return t;
 }
+export function requestRejected(ctx, req) {
+    const connection = ctx.connection;
+    if (connection === undefined)
+        return false;
+    const reject = connection.requestRejection;
+    if (typeof reject !== 'function')
+        return false; // 0.3.0+：传输层已 authorize
+    try {
+        return reject.call(connection, req) !== undefined;
+    }
+    catch {
+        return true;
+    }
+}
 /**
  * 幂等注册：同一 ctx 上同一 (kind, path) 只真正注册一次。
  *

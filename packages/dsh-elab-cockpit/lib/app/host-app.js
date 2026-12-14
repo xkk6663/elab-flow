@@ -15,7 +15,7 @@ import { probeEnv } from "../adapters/env/probe.js";
 import { cloneKernel, cloneKernelDefault, validateBootstrapRequest } from "../adapters/env/bootstrap.js";
 import { envPackStatus, installEnvPack, installedPackEnv } from "../adapters/env/envpack.js";
 import { downloadKernelTag, ELAB_REPO } from "../adapters/env/kernel-download.js";
-import { registerOnce } from "../adapters/kernel-http/route-guard.js";
+import { registerOnce, requestRejected } from "../adapters/kernel-http/route-guard.js";
 import { DEFAULT_KERNEL_VERSION } from "../domain/envpack.js";
 import { createAutoProvisioner } from "./auto-provision.js";
 import { DEFAULT_HOST_ROUTE_CONFIG, registerApiRoute, registerEventsRoute, registerDebugEventsRoute, } from "../adapters/kernel-http/routes.js";
@@ -144,7 +144,7 @@ export function apply(ctx, options = {}) {
         kind: 'exact',
         path: '/elab/host',
         handler: async (req, res) => {
-            if (ctx.connection?.requestRejection(req) !== undefined) {
+            if (requestRejected(ctx, req)) {
                 res.statusCode = 403;
                 res.setHeader('Content-Type', 'application/json');
                 res.end(JSON.stringify({ ok: false, error: { code: 'forbidden' } }));
@@ -177,7 +177,7 @@ export function apply(ctx, options = {}) {
         kind: 'exact',
         path: '/elab/env',
         handler: async (req, res) => {
-            if (ctx.connection?.requestRejection(req) !== undefined) {
+            if (requestRejected(ctx, req)) {
                 json(res, 403, { ok: false, error: { code: 'forbidden' } });
                 return;
             }
@@ -203,7 +203,7 @@ export function apply(ctx, options = {}) {
         kind: 'exact',
         path: '/elab/envpack',
         handler: async (req, res) => {
-            if (ctx.connection?.requestRejection(req) !== undefined) {
+            if (requestRejected(ctx, req)) {
                 json(res, 403, { ok: false, error: { code: 'forbidden' } });
                 return;
             }
@@ -224,7 +224,7 @@ export function apply(ctx, options = {}) {
         kind: 'exact',
         path: '/elab/bootstrap',
         handler: async (req, res) => {
-            if (ctx.connection?.requestRejection(req) !== undefined) {
+            if (requestRejected(ctx, req)) {
                 json(res, 403, { ok: false, error: { code: 'forbidden' } });
                 return;
             }

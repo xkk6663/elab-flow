@@ -18,7 +18,7 @@ import { probeEnv } from '../adapters/env/probe.ts'
 import { cloneKernel, cloneKernelDefault, validateBootstrapRequest } from '../adapters/env/bootstrap.ts'
 import { envPackStatus, installEnvPack, installedPackEnv } from '../adapters/env/envpack.ts'
 import { downloadKernelTag, ELAB_REPO } from '../adapters/env/kernel-download.ts'
-import { registerOnce } from '../adapters/kernel-http/route-guard.ts'
+import { registerOnce, requestRejected } from '../adapters/kernel-http/route-guard.ts'
 import type { RunArbiter } from '../domain/arbiter.ts'
 import { DEFAULT_KERNEL_VERSION } from '../domain/envpack.ts'
 import { createAutoProvisioner } from './auto-provision.ts'
@@ -186,7 +186,7 @@ export function apply(ctx: HostRouteContext, options: ApplyOptions = {}): HostCo
       kind: 'exact',
       path: '/elab/host',
       handler: async (req: IncomingMessage, res: ServerResponse) => {
-        if (ctx.connection?.requestRejection(req) !== undefined) {
+        if (requestRejected(ctx, req)) {
           res.statusCode = 403
           res.setHeader('Content-Type', 'application/json')
           res.end(JSON.stringify({ ok: false, error: { code: 'forbidden' } }))
@@ -224,7 +224,7 @@ export function apply(ctx: HostRouteContext, options: ApplyOptions = {}): HostCo
       kind: 'exact',
       path: '/elab/env',
       handler: async (req: IncomingMessage, res: ServerResponse) => {
-        if (ctx.connection?.requestRejection(req) !== undefined) {
+        if (requestRejected(ctx, req)) {
           json(res, 403, { ok: false, error: { code: 'forbidden' } })
           return
         }
@@ -252,7 +252,7 @@ export function apply(ctx: HostRouteContext, options: ApplyOptions = {}): HostCo
       kind: 'exact',
       path: '/elab/envpack',
       handler: async (req: IncomingMessage, res: ServerResponse) => {
-        if (ctx.connection?.requestRejection(req) !== undefined) {
+        if (requestRejected(ctx, req)) {
           json(res, 403, { ok: false, error: { code: 'forbidden' } })
           return
         }
@@ -276,7 +276,7 @@ export function apply(ctx: HostRouteContext, options: ApplyOptions = {}): HostCo
       kind: 'exact',
       path: '/elab/bootstrap',
       handler: async (req: IncomingMessage, res: ServerResponse) => {
-        if (ctx.connection?.requestRejection(req) !== undefined) {
+        if (requestRejected(ctx, req)) {
           json(res, 403, { ok: false, error: { code: 'forbidden' } })
           return
         }
