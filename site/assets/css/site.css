@@ -3608,3 +3608,38 @@ html.light .so-d3 { background: #0284c7; box-shadow: 0 0 10px 1px rgba(2, 132, 1
   .so-r1, .so-r2, .so-dot { animation: none; }
   .elab-aura { display: none; }
 }
+
+/* 教程阅读：隐藏粒子画布与指针光晕，三栏与正文改用不透明底色，避免背景干扰 */
+body[data-route="/docs"] {
+  --docs-solid: #0B0E11;
+  --docs-solid-2: #11151A;
+  background: #07090C;
+}
+html.light body[data-route="/docs"] {
+  --docs-solid: #F8FAF9;
+  --docs-solid-2: #FFFFFF;
+  background: #EDF3F1;
+}
+body[data-route="/docs"] #elabCanvas,
+body[data-route="/docs"] .elab-aura {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  display: none !important;
+}
+body[data-route="/docs"] .docs-rail,
+body[data-route="/docs"] .docs-toc,
+body[data-route="/docs"] .docs-main,
+body[data-route="/docs"] .doc-card,
+body[data-route="/docs"] .doc-toolbar,
+body[data-route="/docs"] .doc-pager a,
+body[data-route="/docs"] .search,
+body[data-route="/docs"] .rail-open,
+body[data-route="/docs"] .toc-open {
+  background: var(--docs-solid) !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  box-shadow: none !important;
+}
+body[data-route="/docs"] .doc-card {
+  background: var(--docs-solid-2) !important;
+}
