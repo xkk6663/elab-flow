@@ -1,9 +1,12 @@
 /* ELAB-Flow official site · interactive 3D signal-flow particle field.
    Hand-written WebGL 1.0, no library, no textures, no network requests.
    Layers: far dust, flowing signal ribbons with links, orbital ring dust,
-   foreground bokeh, data packets with trails, pointer constellation, reticle
-   and click shockwave rings. Colors follow the emerald / teal brand and the
-   light theme switch on <html class="light">. */
+   foreground bokeh and data packets with trails. The cursor works as a signal
+   probe: nearby particles deflect and surge along the flow while packets
+   brighten, a rotating hex lock frame with vertex nodes and an inner counter
+   triangle follows the pointer, and a tap sends out two counter-rotating hex
+   pulse waves. Colors follow the emerald / teal brand and the light theme
+   switch on <html class="light">. */
 (function () {
   'use strict';
 
@@ -207,7 +210,7 @@
     pos[i3] = 0; pos[i3 + 1] = 0; pos[i3 + 2] = 0;
     tint[FLARE] = 6;
     kind[FLARE] = 3;
-    propBuf[FLARE * 2] = coarse ? 1.25 : 1.65;
+    propBuf[FLARE * 2] = coarse ? 1.0 : 1.2;
     propBuf[FLARE * 2 + 1] = 0;
     baseAlpha[FLARE] = 0;
     weight[FLARE] = 0;
@@ -613,8 +616,6 @@
   var pointerIdle = 0;
 
   var pointerW = [0, 0, 0];
-  var prevPW = [0, 0, 0];
-  var wind = [0, 0, 0];
   var flarePos = [0, 0, 0];
   var flareA = 0;
   var flareBoost = 0;
@@ -648,8 +649,8 @@
     var zoom = 1 / Math.max(0.35, Math.min(1, aspect));
     var zoomFactor = 1 + (zoom - 1) * 0.52;
     var dist = CAM_BASE * zoomFactor - scrollS * 3.2 + Math.sin(time * 0.1) * 0.42;
-    var theta = time * 0.048 + pointerS.x * 0.15 + scrollS * 0.72;
-    var phi = 0.52 + Math.sin(time * 0.065) * 0.07 + pointerS.y * 0.095 + scrollS * 0.14;
+    var theta = time * 0.048 + pointerS.x * 0.1 + scrollS * 0.72;
+    var phi = 0.52 + Math.sin(time * 0.065) * 0.07 + pointerS.y * 0.06 + scrollS * 0.14;
     phi = Math.max(0.27, Math.min(1.03, phi));
     var cp = Math.cos(phi);
     cam.dist = dist;
@@ -700,21 +701,6 @@
     updateCamera(dt);
     updatePointerWorld();
 
-    if (pointerActive) {
-      var wScale = 0.35;
-      wind[0] += ((pointerW[0] - prevPW[0]) / dt * wScale - wind[0]) * 0.2;
-      wind[1] += ((pointerW[1] - prevPW[1]) / dt * wScale - wind[1]) * 0.2;
-      wind[2] += ((pointerW[2] - prevPW[2]) / dt * wScale - wind[2]) * 0.2;
-      wind[0] = Math.max(-14, Math.min(14, wind[0]));
-      wind[1] = Math.max(-14, Math.min(14, wind[1]));
-      wind[2] = Math.max(-14, Math.min(14, wind[2]));
-    } else {
-      wind[0] *= 0.9; wind[1] *= 0.9; wind[2] *= 0.9;
-    }
-    prevPW[0] = pointerW[0];
-    prevPW[1] = pointerW[1];
-    prevPW[2] = pointerW[2];
-
     /* packets and trails */
     for (p = 0; p < packets.length; p++) {
       var pk = packets[p];
@@ -742,9 +728,8 @@
 
     var active = pointerActive ? 1 : 0;
     var px = pointerW[0], py = pointerW[1], pz = pointerW[2];
-    var pr = 6.6;
+    var pr = 7.8;
     var pr2 = pr * pr;
-    var windX = wind[0], windY = wind[1], windZ = wind[2];
     var t = time;
     var hasPulse = pulses.length > 0;
 
@@ -782,18 +767,23 @@
         var dx = x - px, dy = y - py, dz = z - pz;
         var d2 = dx * dx + dy * dy + dz * dz;
         if (d2 < pr2) {
-          var d = Math.sqrt(d2) + 0.0001;
+          var d = Math.sqrt(d2);
           f = 1 - d / pr;
           f = f * f;
           var w = weight[i];
-          var push = f * 54 * w;
-          var inv = 1 / d;
-          ax += dx * inv * push - dy * inv * push * 0.82;
-          ay += dy * inv * push + dx * inv * push * 0.82;
-          az += dz * inv * push * 0.78 - dy * inv * push * 0.2;
-          ax += windX * f * w * 2.7;
-          ay += windY * f * w * 2.7;
-          az += windZ * f * w * 2.05;
+          var inv = 1 / (d + 1.0);
+          var nx = dx * inv, ny = dy * inv, nz = dz * inv;
+          /* Signal probe: particles part around the cursor and get carried
+             forward along the stream tangent instead of swirling inward. */
+          var deflect = f * 44 * w;
+          ax += nx * deflect * 0.55;
+          ay += ny * deflect * 0.4;
+          az += nz * deflect * 0.55;
+          var tx = -z, tz = x;
+          var tl = Math.sqrt(tx * tx + tz * tz) || 1;
+          var surge = f * 64 * w;
+          ax += (tx / tl) * surge;
+          az += (tz / tl) * surge;
         }
       }
 
@@ -853,7 +843,7 @@
     pos[fi3 + 2] = flarePos[2];
 
     flareBoost *= Math.exp(-dt * 3.4);
-    var flareTarget = pointerActive ? 0.26 + flareBoost * 0.8 : 0;
+    var flareTarget = pointerActive ? 0.18 + flareBoost * 0.75 : 0;
     flareA += (flareTarget - flareA) * (1 - Math.exp(-dt * 6));
     if (Math.abs(flareA - lastFlareA) > 0.004) {
       colBuf[FLARE * 4 + 3] = flareA;
@@ -913,6 +903,12 @@
       var trail = pk.trail;
       var ptint = pk.tint;
       var packetColor = ptint === 6 ? colors.white : ptint === 2 ? colors.teal : ptint === 3 ? colors.cyan : ptint === 5 ? colors.mint : colors.emerald;
+      /* Data packets flare brighter when they stream past the probe. */
+      var pBoost = 1;
+      if (pointerActive && trail.length) {
+        var bhx = trail[0][0] - pointerW[0], bhy = trail[0][1] - pointerW[1], bhz = trail[0][2] - pointerW[2];
+        pBoost = 1 + 1.5 * Math.exp(-(bhx * bhx + bhy * bhy + bhz * bhz) * 0.05);
+      }
       for (var j = 1; j < trail.length; j++) {
         var tailFade = Math.pow(1 - j / trail.length, 1.35);
         var headFade = Math.pow(1 - (j - 1) / trail.length, 1.35);
@@ -920,8 +916,8 @@
           trail[j - 1][0], trail[j - 1][1], trail[j - 1][2],
           trail[j][0], trail[j][1], trail[j][2],
           packetColor,
-          headFade * 1.3 * alphaScale,
-          tailFade * 1.1 * alphaScale
+          headFade * 1.3 * alphaScale * pBoost,
+          tailFade * 1.1 * alphaScale * pBoost
         );
       }
       if (trail.length > 1) {
@@ -929,89 +925,97 @@
           trail[0][0], trail[0][1], trail[0][2],
           trail[1][0], trail[1][1], trail[1][2],
           colors.white,
-          1.35 * alphaScale,
-          0.5 * alphaScale
+          1.35 * alphaScale * pBoost,
+          0.5 * alphaScale * pBoost
         );
       }
     }
 
-    /* Pointer constellation + reticle */
+    /* Signal probe: hex lock frame, six vertex nodes, inner counter triangle. */
     if (pointerActive) {
       var px = pointerW[0], py = pointerW[1], pz = pointerW[2];
-      var searchR = 10.5;
-      var searchR2 = searchR * searchR;
-      var linked = 0;
-      var scanLimit = FAR + DUST;
-      for (var idx = 0; idx < scanLimit; idx++) {
-        var i3 = idx * 3;
-        var dx = pos[i3] - px;
-        var dy = pos[i3 + 1] - py;
-        var dz = pos[i3 + 2] - pz;
-        var d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 < searchR2 && d2 > 0.03) {
-          var d = Math.sqrt(d2);
-          var f = 1 - d / searchR;
-          f = f * f * f;
-          var isFar = idx < FAR;
-          var linkColor = linked % 4 === 0 ? colors.white : isFar ? colors.teal : idx % 2 === 0 ? colors.emerald : colors.mint;
-          pushFxLine(
-            px, py, pz,
-            pos[i3], pos[i3 + 1], pos[i3 + 2],
-            linkColor,
-            0.55 * f * alphaScale,
-            (isFar ? 1.0 : 1.6) * f * alphaScale
-          );
-          linked++;
-          if (linked >= 120) {
-            break;
-          }
-        }
+      var probeR = 0.94 + Math.sin(time * 2.8) * 0.045;
+      var hexRot = time * 0.55;
+      var probeA = (0.86 + 0.14 * Math.sin(time * 4.6)) * alphaScale;
+      for (var edge = 0; edge < 6; edge++) {
+        var ea0 = hexRot + edge * 1.047197551;
+        var ea1 = ea0 + 1.047197551;
+        var x0 = Math.cos(ea0) * probeR, y0 = Math.sin(ea0) * probeR;
+        var x1 = Math.cos(ea1) * probeR, y1 = Math.sin(ea1) * probeR;
+        var sx = x0 + (x1 - x0) * 0.13, sy = y0 + (y1 - y0) * 0.13;
+        var emx = x0 + (x1 - x0) * 0.5, emy = y0 + (y1 - y0) * 0.5;
+        var ex = x0 + (x1 - x0) * 0.87, ey = y0 + (y1 - y0) * 0.87;
+        var edgeCol = edge % 2 === 0 ? colors.emerald : colors.teal;
+        pushFxLine(
+          px + right[0] * sx + upv[0] * sy,
+          py + right[1] * sx + upv[1] * sy,
+          pz + right[2] * sx + upv[2] * sy,
+          px + right[0] * emx + upv[0] * emy,
+          py + right[1] * emx + upv[1] * emy,
+          pz + right[2] * emx + upv[2] * emy,
+          edgeCol, 0.5 * probeA, 1.15 * probeA
+        );
+        pushFxLine(
+          px + right[0] * emx + upv[0] * emy,
+          py + right[1] * emx + upv[1] * emy,
+          pz + right[2] * emx + upv[2] * emy,
+          px + right[0] * ex + upv[0] * ey,
+          py + right[1] * ex + upv[1] * ey,
+          pz + right[2] * ex + upv[2] * ey,
+          edgeCol, 1.15 * probeA, 0.5 * probeA
+        );
+
+        /* Vertex node at the start of the edge: outward tick plus bracket. */
+        var nodeA = (0.72 + 0.28 * Math.sin(time * 3.4 + edge * 0.9)) * probeA;
+        var nx2 = Math.cos(ea0), ny2 = Math.sin(ea0);
+        var tgx = -ny2, tgy = nx2;
+        var rInner = probeR * 1.08;
+        var rOuter = probeR * 1.24;
+        pushFxLine(
+          px + right[0] * nx2 * rInner + upv[0] * ny2 * rInner,
+          py + right[1] * nx2 * rInner + upv[1] * ny2 * rInner,
+          pz + right[2] * nx2 * rInner + upv[2] * ny2 * rInner,
+          px + right[0] * nx2 * rOuter + upv[0] * ny2 * rOuter,
+          py + right[1] * nx2 * rOuter + upv[1] * ny2 * rOuter,
+          pz + right[2] * nx2 * rOuter + upv[2] * ny2 * rOuter,
+          colors.white, nodeA, 0.08 * probeA
+        );
+        var tickHalf = probeR * 0.13;
+        pushFxLine(
+          px + right[0] * (x0 - tgx * tickHalf) + upv[0] * (y0 - tgy * tickHalf),
+          py + right[1] * (x0 - tgx * tickHalf) + upv[1] * (y0 - tgy * tickHalf),
+          pz + right[2] * (x0 - tgx * tickHalf) + upv[2] * (y0 - tgy * tickHalf),
+          px + right[0] * (x0 + tgx * tickHalf) + upv[0] * (y0 + tgy * tickHalf),
+          py + right[1] * (x0 + tgx * tickHalf) + upv[1] * (y0 + tgy * tickHalf),
+          pz + right[2] * (x0 + tgx * tickHalf) + upv[2] * (y0 + tgy * tickHalf),
+          colors.mint, nodeA * 0.85, nodeA * 0.85
+        );
       }
 
-      var ringR = 0.72 + Math.sin(time * 3.4) * 0.07;
-      var ringRot = time * 1.25;
-      var ringSegs = 30;
-      for (var ringPass = 0; ringPass < 2; ringPass++) {
-        var passR = ringPass === 0 ? ringR : ringR * 0.62;
-        var passRot = ringPass === 0 ? ringRot : -ringRot * 1.6;
-        var prevX = px + right[0] * passR + upv[0] * Math.sin(passRot) * passR;
-        var prevY = py + right[1] * passR + upv[1] * Math.sin(passRot) * passR;
-        var prevZ = pz + right[2] * passR + upv[2] * Math.sin(passRot) * passR;
-        for (var s = 1; s <= ringSegs; s++) {
-          var ang = passRot + (s / ringSegs) * 6.283185307;
-          var ca = Math.cos(ang) * passR;
-          var sa = Math.sin(ang) * passR;
-          var nx = px + right[0] * ca + upv[0] * sa;
-          var ny = py + right[1] * ca + upv[1] * sa;
-          var nz = pz + right[2] * ca + upv[2] * sa;
-          var dash = s % 5 < 3 ? 1.5 : 0.35;
-          pushFxLine(prevX, prevY, prevZ, nx, ny, nz, ringPass === 0 ? colors.emerald : colors.white, dash * 0.85 * alphaScale, dash * 0.85 * alphaScale);
-          prevX = nx;
-          prevY = ny;
-          prevZ = nz;
+      /* Inner lock triangle counter-rotates against the hex frame. */
+      var triR = probeR * 0.34;
+      var triRot = -hexRot * 1.7;
+      var ptx = 0, pty = 0;
+      for (var tk = 0; tk <= 3; tk++) {
+        var ta = triRot + tk * 2.094395102;
+        var tpx = Math.cos(ta) * triR, tpy = Math.sin(ta) * triR;
+        if (tk > 0) {
+          pushFxLine(
+            px + right[0] * ptx + upv[0] * pty,
+            py + right[1] * ptx + upv[1] * pty,
+            pz + right[2] * ptx + upv[2] * pty,
+            px + right[0] * tpx + upv[0] * tpy,
+            py + right[1] * tpx + upv[1] * tpy,
+            pz + right[2] * tpx + upv[2] * tpy,
+            colors.mint, 0.55 * alphaScale, 0.55 * alphaScale
+          );
         }
-      }
-      for (var tick = 0; tick < 4; tick++) {
-        var ta = ringRot * 0.6 + (tick * Math.PI) / 2;
-        var tcos = Math.cos(ta);
-        var tsin = Math.sin(ta);
-        var inner = ringR * 1.18;
-        var outer = ringR * 1.52;
-        pushFxLine(
-          px + right[0] * tcos * inner + upv[0] * tsin * inner,
-          py + right[1] * tcos * inner + upv[1] * tsin * inner,
-          pz + right[2] * tcos * inner + upv[2] * tsin * inner,
-          px + right[0] * tcos * outer + upv[0] * tsin * outer,
-          py + right[1] * tcos * outer + upv[1] * tsin * outer,
-          pz + right[2] * tcos * outer + upv[2] * tsin * outer,
-          colors.white,
-          1.25 * alphaScale,
-          0.2 * alphaScale
-        );
+        ptx = tpx;
+        pty = tpy;
       }
     }
 
-    /* Shockwave rings */
+    /* Hex pulse from taps: two counter-rotating hex waves with vertex ticks. */
     for (var p = 0; p < pulses.length; p++) {
       var pulse = pulses[p];
       var progress = pulse.age / 1.15;
@@ -1019,43 +1023,39 @@
         continue;
       }
       var fadeP = Math.pow(1 - progress, 1.35) * alphaScale;
-      var radius = 0.7 + pulse.age * 25.5;
-      var pulseColor = p % 2 === 0 ? colors.emerald : colors.cyan;
-      var haloColor = p % 2 === 0 ? colors.mint : colors.white;
-      var segs = 52;
+      var radius = 0.55 + pulse.age * 18.5;
+      var spin = pulse.spin || 1;
       for (var wave = 0; wave < 2; wave++) {
-        var wr = radius * (wave === 0 ? 1 : 0.72);
-        var ax = pulse.x + wr;
-        var ay = pulse.y;
-        var az = pulse.z;
-        for (var q = 1; q <= segs; q++) {
-          var qa = (q / segs) * 6.283185307;
-          var bx = pulse.x + Math.cos(qa) * wr;
-          var bz = pulse.z + Math.sin(qa) * wr * 0.86;
-          var wf = wave === 0 ? fadeP * 1.5 : fadeP * 0.9;
-          pushFxLine(ax, ay, az, bx, ay, bz, wave === 0 ? pulseColor : colors.white, wf, wf);
-          ax = bx;
-          az = bz;
-        }
-      }
-      var camRadius = radius * (0.84 + 0.05 * Math.sin(pulse.age * 9));
-      for (var halo = 0; halo < 2; halo++) {
-        var hr = halo === 0 ? camRadius : camRadius * 0.7;
-        var pvx = pulse.x + right[0] * hr + upv[0] * Math.sin(pulse.rot) * hr;
-        var pvy = pulse.y + right[1] * hr + upv[1] * Math.sin(pulse.rot) * hr;
-        var pvz = pulse.z + right[2] * hr + upv[2] * Math.sin(pulse.rot) * hr;
-        for (var r = 1; r <= segs; r++) {
-          var ra = pulse.rot + (r / segs) * 6.283185307;
-          var rcx = Math.cos(ra) * hr;
-          var rcy = Math.sin(ra) * hr;
-          var vx2 = pulse.x + right[0] * rcx + upv[0] * rcy;
-          var vy2 = pulse.y + right[1] * rcx + upv[1] * rcy;
-          var vz2 = pulse.z + right[2] * rcx + upv[2] * rcy;
-          var hf = halo === 0 ? fadeP * 1.05 : fadeP * 0.55;
-          pushFxLine(pvx, pvy, pvz, vx2, vy2, vz2, halo === 0 ? haloColor : colors.white, hf, hf);
-          pvx = vx2;
-          pvy = vy2;
-          pvz = vz2;
+        var wr = radius * (wave === 0 ? 1 : 0.66);
+        var wRot = pulse.rot + spin * time * (wave === 0 ? 0.9 : -1.4);
+        var waveCol = wave === 0 ? (p % 2 === 0 ? colors.emerald : colors.cyan) : colors.white;
+        var wf = fadeP * (wave === 0 ? 1.35 : 0.75);
+        for (var he = 0; he < 6; he++) {
+          var ha0 = wRot + he * 1.047197551;
+          var ha1 = ha0 + 1.047197551;
+          var wx0 = Math.cos(ha0) * wr, wy0 = Math.sin(ha0) * wr;
+          var wx1 = Math.cos(ha1) * wr, wy1 = Math.sin(ha1) * wr;
+          pushFxLine(
+            pulse.x + right[0] * wx0 + upv[0] * wy0,
+            pulse.y + right[1] * wx0 + upv[1] * wy0,
+            pulse.z + right[2] * wx0 + upv[2] * wy0,
+            pulse.x + right[0] * wx1 + upv[0] * wy1,
+            pulse.y + right[1] * wx1 + upv[1] * wy1,
+            pulse.z + right[2] * wx1 + upv[2] * wy1,
+            waveCol, wf, wf
+          );
+          if (wave === 0) {
+            var vr = wr * 1.16;
+            pushFxLine(
+              pulse.x + right[0] * wx0 + upv[0] * wy0,
+              pulse.y + right[1] * wx0 + upv[1] * wy0,
+              pulse.z + right[2] * wx0 + upv[2] * wy0,
+              pulse.x + right[0] * Math.cos(ha0) * vr + upv[0] * Math.sin(ha0) * vr,
+              pulse.y + right[1] * Math.cos(ha0) * vr + upv[1] * Math.sin(ha0) * vr,
+              pulse.z + right[2] * Math.cos(ha0) * vr + upv[2] * Math.sin(ha0) * vr,
+              colors.mint, wf * 0.95, 0.05
+            );
+          }
         }
       }
     }
@@ -1164,7 +1164,7 @@
 
     if (pointerActive) {
       pointerIdle += dt;
-      if (pointerIdle > 2.6) {
+      if (pointerIdle > 2.2) {
         pointerActive = false;
       }
     }
@@ -1231,7 +1231,12 @@
     pointerIdle = 0;
     updateCamera(0);
     updatePointerWorld();
-    pulses.push({ x: pointerW[0], y: pointerW[1], z: pointerW[2], age: 0, rot: time + pulses.length * 0.8 });
+    pulses.push({
+      x: pointerW[0], y: pointerW[1], z: pointerW[2],
+      age: 0,
+      rot: time + pulses.length * 0.8,
+      spin: pulses.length % 2 === 0 ? 1 : -1
+    });
     if (pulses.length > MAX_PULSES) {
       pulses.shift();
     }
