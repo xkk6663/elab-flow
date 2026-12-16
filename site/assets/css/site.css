@@ -3389,3 +3389,222 @@ body.no-scroll { overflow: hidden; }
   .promo-meta { display: none; }
   .promo-head { padding: 12px 14px; }
 }
+
+/* ============================================================
+   沉浸层：3D 信号流粒子背景 / 指针光晕 / 阅读进度 / 姊妹项目
+   ============================================================ */
+
+.elab-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 1.2s ease;
+}
+
+html.has-webgl .elab-canvas { opacity: 1; }
+html.no-webgl .elab-canvas { display: none; }
+html.light .elab-canvas { opacity: 0; }
+html.light.has-webgl .elab-canvas { opacity: 0.76; }
+
+.elab-aura {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.6s ease;
+  background: radial-gradient(420px circle at var(--ela-x, 50%) var(--ela-y, 30%),
+    rgba(52, 211, 153, 0.11), rgba(20, 184, 166, 0.05) 40%, transparent 68%);
+}
+
+.elab-aura.on { opacity: 1; }
+
+html.light .elab-aura {
+  background: radial-gradient(420px circle at var(--ela-x, 50%) var(--ela-y, 30%),
+    rgba(16, 185, 129, 0.1), rgba(56, 189, 248, 0.06) 40%, transparent 68%);
+}
+
+.elab-progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 120;
+  width: 100%;
+  height: 2px;
+  transform: scaleX(0);
+  transform-origin: 0 50%;
+  pointer-events: none;
+  background: linear-gradient(90deg, #34d399, #14b8a6 45%, #38bdf8);
+  opacity: 0.88;
+  will-change: transform;
+}
+
+/* 标题渐变缓慢呼吸 */
+.grad {
+  background-size: 200% 100%;
+  animation: elaShimmer 11s ease-in-out infinite alternate;
+}
+
+@keyframes elaShimmer {
+  from { background-position: 0% 50%; }
+  to { background-position: 100% 50%; }
+}
+
+/* ---------------- 姊妹项目 ---------------- */
+.sister-section { padding-top: 0; padding-bottom: 0; }
+
+.sister-card {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1.38fr) minmax(0, 0.62fr);
+  gap: 36px;
+  align-items: center;
+  padding: 42px 44px;
+  border-radius: 22px;
+  border: 1px solid rgba(139, 92, 246, 0.22);
+  overflow: hidden;
+  background:
+    radial-gradient(520px 260px at 4% 0%, rgba(52, 211, 153, 0.16), transparent 70%),
+    radial-gradient(460px 280px at 96% 100%, rgba(139, 92, 246, 0.2), transparent 72%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0.012));
+  box-shadow: 0 30px 80px -50px rgba(0, 0, 0, 0.9);
+}
+
+.sister-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(520px 160px at 50% -10%, rgba(255, 255, 255, 0.06), transparent 70%);
+  pointer-events: none;
+}
+
+.sister-copy { position: relative; }
+.sister-copy .title { margin-top: 14px; font-size: clamp(22px, 2.7vw, 32px); }
+.sister-copy p { margin: 14px 0 0; color: var(--muted); font-size: 14px; line-height: 1.82; max-width: 620px; }
+
+.sister-tags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+
+.sister-tags span {
+  font-size: 12px;
+  color: #c4b5fd;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(167, 139, 250, 0.28);
+  background: rgba(139, 92, 246, 0.12);
+  white-space: nowrap;
+}
+
+.sister-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 24px; }
+
+.sister-visual {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+}
+
+.sister-orbit {
+  position: relative;
+  width: 168px;
+  height: 168px;
+  display: grid;
+  place-items: center;
+}
+
+.so-ring {
+  position: absolute;
+  border-radius: 50%;
+  border: 1px solid rgba(167, 139, 250, 0.3);
+}
+
+.so-r1 { inset: 4px; border-style: dashed; animation: elaSpin 24s linear infinite; }
+.so-r2 { inset: 28px; border-color: rgba(52, 211, 153, 0.36); animation: elaSpin 17s linear infinite reverse; }
+
+.so-core {
+  width: 58px;
+  height: 58px;
+  border-radius: 18px;
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+  font-size: 25px;
+  color: #fff;
+  background: linear-gradient(135deg, #7c3aed, #c084fc 55%, #f472b6);
+  box-shadow: 0 0 36px -8px rgba(167, 139, 250, 0.75);
+}
+
+.so-dot {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #a7f3d0;
+  box-shadow: 0 0 12px 2px rgba(52, 211, 153, 0.7);
+  animation: elaDot 3.4s ease-in-out infinite;
+}
+
+.so-d1 { top: 6px; left: 50%; margin-left: -4px; }
+.so-d2 { bottom: 34px; left: 16px; animation-delay: 0.8s; background: #ddd6fe; box-shadow: 0 0 12px 2px rgba(167, 139, 250, 0.7); }
+.so-d3 { top: 52px; right: 8px; animation-delay: 1.6s; background: #67e8f9; box-shadow: 0 0 12px 2px rgba(56, 189, 248, 0.65); }
+
+@keyframes elaSpin { to { transform: rotate(360deg); } }
+@keyframes elaDot {
+  0%, 100% { transform: scale(1); opacity: 0.85; }
+  50% { transform: scale(1.45); opacity: 1; }
+}
+
+.sister-cmd {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: #cbd5e1;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(0, 0, 0, 0.25);
+  white-space: nowrap;
+}
+
+html.light .sister-card {
+  border-color: rgba(124, 58, 237, 0.18);
+  background:
+    radial-gradient(520px 260px at 4% 0%, rgba(16, 185, 129, 0.16), transparent 70%),
+    radial-gradient(460px 280px at 96% 100%, rgba(124, 58, 237, 0.12), transparent 72%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.82), rgba(255, 255, 255, 0.55));
+  box-shadow: 0 26px 60px -42px rgba(15, 23, 42, 0.4);
+}
+
+html.light .sister-tags span {
+  color: #5b21b6;
+  border-color: rgba(124, 58, 237, 0.22);
+  background: rgba(124, 58, 237, 0.08);
+}
+
+html.light .sister-cmd { color: #3f4656; background: rgba(15, 23, 42, 0.04); }
+html.light .so-r1 { border-color: rgba(124, 58, 237, 0.24); }
+html.light .so-r2 { border-color: rgba(13, 148, 136, 0.3); }
+html.light .so-dot { background: #0d9488; box-shadow: 0 0 10px 1px rgba(13, 148, 136, 0.4); }
+html.light .so-d2 { background: #7c3aed; box-shadow: 0 0 10px 1px rgba(124, 58, 237, 0.35); }
+html.light .so-d3 { background: #0284c7; box-shadow: 0 0 10px 1px rgba(2, 132, 199, 0.35); }
+
+@media (max-width: 900px) {
+  .sister-card {
+    grid-template-columns: 1fr;
+    padding: 30px 22px;
+    gap: 26px;
+  }
+  .sister-visual { order: -1; }
+  .sister-orbit { width: 132px; height: 132px; }
+  .so-core { width: 48px; height: 48px; border-radius: 15px; font-size: 21px; }
+  .sister-cmd { white-space: normal; text-align: center; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .grad { animation: none; }
+  .so-r1, .so-r2, .so-dot { animation: none; }
+  .elab-aura { display: none; }
+}

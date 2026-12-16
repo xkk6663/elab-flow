@@ -20,6 +20,11 @@
 </head>
 <body>
 
+<!-- 实时 3D 信号流粒子背景 + 指针光晕 + 阅读进度 -->
+<canvas id="elabCanvas" class="elab-canvas" aria-hidden="true"></canvas>
+<div class="elab-aura" id="elabAura" aria-hidden="true"></div>
+<div class="elab-progress" id="elabProgress" aria-hidden="true"></div>
+
 <!-- ============================ 导航 ============================ -->
 <header class="nav" id="nav">
   <div class="nav-inner">
@@ -503,6 +508,42 @@ $ ./elab loop -p stm32f411ceu6 -v
     </div>
   </section>
 
+  <!-- 姊妹项目：Kharon IDE -->
+  <section class="block tight sister-section" id="sister" data-sister="kharon">
+    <div class="wrap">
+      <div class="sister-card reveal">
+        <div class="sister-copy">
+          <span class="eyebrow">同作者作品 · Sister Project</span>
+          <h2 class="title">Kharon · 接入 Zephyr 生态，开发任意芯片</h2>
+          <p>ELAB-Flow 把通用嵌入式开发收进一条可判定的 elab loop；Kharon 则把闭环带进 Zephyr 生态的工作区：Web 驾驶舱、DSH 插件、CLI 与 13 个 MCP 工具共享同一内核，工程发现、编译、烧录、串口、调试与判据共用同一份事实。</p>
+          <div class="sister-tags">
+            <span>嵌入式开发 agent 闭环</span>
+            <span>任意芯片开发</span>
+            <span>Zephyr 全生态</span>
+          </div>
+          <div class="sister-actions">
+            <a class="btn btn-primary" id="kharonJump" href="https://xkk6663.github.io/kharon-ide/">
+              访问 Kharon 官网
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M13 6l6 6-6 6"/></svg>
+            </a>
+            <a class="btn btn-ghost" href="https://github.com/xkk6663/kharon-ide" target="_blank" rel="noopener">GitHub 仓库</a>
+          </div>
+        </div>
+        <div class="sister-visual" aria-hidden="true">
+          <div class="sister-orbit">
+            <span class="so-ring so-r1"></span>
+            <span class="so-ring so-r2"></span>
+            <span class="so-core">K</span>
+            <span class="so-dot so-d1"></span>
+            <span class="so-dot so-d2"></span>
+            <span class="so-dot so-d3"></span>
+          </div>
+          <code class="sister-cmd">kharon cockpit · dsh plugin · mcp × 13</code>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <!-- Star CTA -->
   <div class="cta-band" style="margin-top:40px">
     <div class="cta-inner reveal">
@@ -741,6 +782,7 @@ $ ./elab loop -p stm32f411ceu6 -v
         <a href="https://github.com/xkk6663/elab-flow/blob/main/CHANGELOG.md" target="_blank" rel="noopener">变更记录</a>
         <a href="https://github.com/xkk6663/elab-flow/blob/main/docs/README.md" target="_blank" rel="noopener">深度文档</a>
         <a href="https://github.com/xkk6663/elab-flow/blob/main/LICENSE" target="_blank" rel="noopener">许可证</a>
+        <a href="https://xkk6663.github.io/kharon-ide/" data-sister-link="kharon">姊妹项目 · Kharon IDE</a>
       </div>
 
       <div class="foot-col">
@@ -850,6 +892,7 @@ $ ./elab loop -p stm32f411ceu6 -v
   </div>
 </div>
 
+<script src="assets/js/elab-bg.js"></script>
 <script src="assets/js/site.js"></script>
 </body>
 </html>
