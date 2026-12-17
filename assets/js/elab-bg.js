@@ -35,15 +35,15 @@
   /* ------------------------------------------------------------------ *
    * Scene budget
    * ------------------------------------------------------------------ */
-  var FAR = coarse ? 140 : 320;
-  var DUST = coarse ? 640 : 1480;
-  var BOKEH = coarse ? 64 : 150;
+  var FAR = coarse ? 220 : 640;
+  var DUST = coarse ? 1500 : 3600;
+  var BOKEH = coarse ? 96 : 250;
   var TOTAL = FAR + DUST + BOKEH + 1;
   var FLARE = TOTAL - 1;
   var LINK_MAX = coarse ? 520 : 1400;
   var DPR_CAP = coarse ? 1.35 : 1.55;
   var MAX_PULSES = 4;
-  var MAX_PACKETS = coarse ? 4 : 9;
+  var MAX_PACKETS = coarse ? 10 : 28;
   var MAX_FX_VERTS = 2800;
   var STREAM_COUNT = 6;
   var STREAM_SPEED = 0.038;
